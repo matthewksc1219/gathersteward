@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>聚好管家 GatherSteward — 教會／機構活動管理</title>
-<meta name="description" content="報名、點名、奉獻紀錄、義工排班、通告。本機優先、零廣告、三語、一般／進階雙模式。">
+<title>聚好管家 GatherSteward — 教會／補習中心／活動中心／社區機構管理</title>
+<meta name="description" content="報名、點名、奉獻／學費收費紀錄、義工導師排班、通告、資產 QR 借還盤點、報銷審批、多用戶權限、Drive／OneDrive 備份。本機優先、零廣告、三語、一般／進階雙模式，教會、補習中心、活動中心、社區機構都用到。">
 <meta name="theme-color" content="#1d5c4d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="assets/favicon-32.png" sizes="32x32">
@@ -29,12 +29,15 @@
       <option value="en">English</option>
     </select>
     <button id="modeBtn" class="btn btn-ghost" type="button"></button>
+    <button id="bellBtn" class="btn btn-ghost bell-btn" type="button" aria-label="通知">🔔<span id="bellBadge" class="bell-badge" hidden></span></button>
     <button id="lockBtn" class="btn btn-ghost" type="button" hidden>🔒</button>
   </div>
 </header>
 <nav id="mainNav" class="main-nav" aria-label="Main"></nav>
 <main id="main" class="main" tabindex="-1"></main>
 <footer class="footer" id="footerNote"></footer>
+<nav id="bottomNav" class="bottom-nav" aria-label="Bottom"></nav>
+<div id="popupRoot" class="popup-root"></div>
 
 <div id="modalRoot"></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

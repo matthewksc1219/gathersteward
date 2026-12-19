@@ -1,6 +1,6 @@
 # GatherSteward 聚好管家
 
-**Church / Organisation Event Management Platform v1.2.0** — registration, check-in, giving records, volunteer rosters and notices in one place.
+**Church / Tutoring Centre / Activity Centre / Community Organisation Manager v1.3.0** — registration, check-in, giving & tuition-fee records, volunteer/tutor rosters, notices, asset QR lending & stocktake, expense-claim approvals and multi-user permissions in one place.
 
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [English](README.en.md)
 
@@ -8,7 +8,7 @@
 
 ## What is this?
 
-GatherSteward is an event management tool built for churches, fellowships and community organisations in Hong Kong. For Sunday services, fellowship meetings, community events, volunteer services or fundraisers, it helps you:
+GatherSteward is a management tool built for churches, tutoring centres, activity centres, fellowships and community organisations in Hong Kong (pick your organisation type in Settings; terms and features adapt). For Sunday services, fellowship meetings, community events, volunteer services or fundraisers, it helps you:
 
 - 📋 **Event registration** — create events, take sign-ups, manage capacity and waitlists
 - ✅ **On-site check-in** — large text and large buttons for fast door check-in
@@ -16,7 +16,13 @@ GatherSteward is an event management tool built for churches, fellowships and co
 - 🙋 **Volunteer rosters** — roles, shifts and assignments at a glance
 - 📣 **Notices** — draft announcements and copy them to WhatsApp in one tap, matching local habits
 - 🛡️ **Reliability (v1.2.0)** — backup-overdue reminders, import preview with conflict choices (never silently overwritten), data-integrity check with safe repair; child pickup checklist, barcode check-in, volunteer shift swaps, family / small-group summaries
-- 📊 **Report centre** — six report types (overall monthly/annual summary, event attendance, members, giving, volunteers, notices); pick a date range for an instant preview, CSV export, print/Save PDF, and a one-tap text summary for board/staff meetings (generated locally, anonymous aggregates by default)
+- 🧰 **Assets + real QR** — asset register, kits (borrow the whole set), event reservation conflict checks, overdue loans, maintenance, consumable low-stock, depreciation estimates, health score, stocktake discrepancy reports; QR generated locally with zero dependencies (decode-verified with ZXing), label printing, scan-to-lend / scan-to-check-in
+- 🧾 **Expense claims** — submit → leader approval → finance check → approval → payment record; no self-approval, dual approval over a threshold, advance settlement, duplicate and over-budget warnings, receipt photos compressed on-device; records only, no payment handling
+- 👥 **Multi-user permissions** — local user role templates + permission matrix, per-user PIN, user switching, login audit (honestly labelled: not a cloud account system)
+- ☁️ **Drive / OneDrive backup** — share-sheet save to your own cloud app, bring-your-own OAuth Client ID direct connect (least privilege), AES-GCM encrypted backups, three-way conflict choice, backup history
+- 📱 **Mobile** — thumb bottom navigation with a big centre scan button, iPad landscape split view, add-to-home-screen guide, gentle pop-ups + bell notification centre
+- 🏫 **Organisation types** — church / tutoring centre (students, classes, tuition arrears, cancellation templates) / activity centre / NGO; zero ad slots for every type
+- 📊 **Report centre** — eight report types (overall monthly/annual summary, event attendance, members, giving, volunteers, notices); pick a date range for an instant preview, CSV export, print/Save PDF, and a one-tap text summary for board/staff meetings (generated locally, anonymous aggregates by default)
 
 ## Core principles
 

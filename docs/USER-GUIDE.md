@@ -53,6 +53,26 @@
 
 私隱：報表全部喺本機生成，唔上傳。奉獻明細連姓名、會員聯絡資料要自己勾選先會列出，匯出／列印／複製前會再提示確認；含金額嘅報表喺進階模式先睇到，開咗 PIN 敏感頁保護時要解鎖先入到。
 
+## v1.3.0 新功能（資產／QR／報銷／多用戶／雲端備份／移動端／機構類型）
+
+- **資產管理**：資產頁新增資產（自動編號）、分類、地點層級（樓層→房間→櫃）、保管人、保養到期、自訂欄位；借出／歸還／逾期、維修紀錄、套裝一借全套、活動預約衝突檢查、耗材低存量、折舊估算（只係估算）、健康分、批量更新、CSV 匯入匯出；盤點模式逐件掃描／輸入編號確認，出差異報告（少咗／多咗／地點唔啱）。
+- **真 QR**：資產撳「QR」出本機生成 QR（唔上傳），可列印標籤一頁多張貼喺器材；會員 QR＋條碼並列。掃描：資產頁／底部掃碼大掣開相機（瀏覽器支援 BarcodeDetector 先用到；**iPhone／iPad Safari 預設唔支援**，請手動輸入編號，影像唔上傳）。
+- **報銷**：新增報銷填申請人、類別、金額、用途、單據編號，可影單據相片（本機壓縮）；流程提交→部長審批→財務核對→批款→付款紀錄，自己唔可以批自己，超過門檻（設定可改，預設 HK$500）要第二人批；預支會自動計找數差額；只紀錄唔處理付款。
+- **多用戶**：設定頁新增本機用戶揀角色（管理員／牧者／幹事／財務／義工隊長／接待／只讀）同 PIN，權限矩陣逐模組調；切換用戶要入 PIN。注意：本機權限唔代替機構帳號保安。
+- **Drive／OneDrive 備份**：設定頁「雲端備份」可一鍵分享備份檔存入自己 Drive／OneDrive App；進階可自備 OAuth Client ID 直連（跟引導申請，免費唔綁卡），加密備份要記住主密碼，唔見咗唔可還原。呢個係備份交接，唔係即時同步。
+- **移動端配合**：手機底部導航今日／活動／掃碼／資產／更多；iPhone Safari 分享→加入主畫面，之後離線用到；電腦做主機整理報表，iPad 放門口點名、掃資產、盤點，資料用備份匯出匯入交接（有衝突檢查）。溫和 pop-up 會提醒重要事項，鈴鐺睇返清單，可今日不再彈／稍後提醒；崇拜安靜時段喺設定開。
+- **機構類型**：設定揀教會／補習中心／活動中心／NGO，術語自動配合（補習：學生、課程、學費收費同欠費提示、停課調堂範本；活動中心：參加者、場地衝突、活動取消範本）。全部類型零廣告。
+
+## v1.3.0 新功能（资产／QR／报销／多用户／云端备份／移动端／机构类型）
+
+- **资产管理**：新增资产（自动编号）、分类、地点层级、保管人、保养到期、自定义字段；借出／归还／逾期、维修、套装一借全套、活动预约冲突检查、耗材低存量、折旧估算（只是估算）、健康分、批量更新、CSV 导入导出；盘点模式逐件扫描／输入编号确认，出差异报告。
+- **真 QR**：资产点「QR」出本机生成 QR（不上传），可打印标签；会员 QR＋条码并列。扫描需浏览器支援 BarcodeDetector；**iPhone／iPad Safari 默认不支援**，请手动输入编号，影像不上传。
+- **报销**：提交→部长审批→财务核对→批款→付款记录，自己不能批自己，超过门槛（默认 HK$500 可改）要第二人批；预支自动计找数差额；只记录不处理付款。
+- **多用户**：设定新增本机用户选角色和 PIN，权限矩阵逐模块调；本机权限不代替机构账号保安。
+- **Drive／OneDrive 备份**：一键分享备份档存入自己云端 App；进阶自备 OAuth Client ID 直连，加密备份要记住主密码。这是备份交接，不是即时同步。
+- **移动端**：手机底部导航、扫码置中大键；iPhone Safari 分享→加入主画面后离线可用；电脑整理报表，iPad 门口点名／扫资产／盘点，备份交接。温和 pop-up 提醒重要事项，铃铛看清单。
+- **机构类型**：设定选教会／补习中心／活动中心／NGO，术语自动配合（补习：学生、课程、学费欠费、停课调堂范本）。全部类型零广告。
+
 ## v1.2.0 新功能
 
 - **備份提醒**：今日頁同設定頁會顯示上次備份幾多日前，逾期（預設 14 日，可改）會提示；匯出備份後自動記錄。
@@ -248,6 +268,16 @@ Tap "Reports" to open the report centre — no more manual spreadsheet maths:
 5. **Three outputs**: export CSV (opens in Excel), print / Save PDF (clean layout with header and date range), or copy a text summary in one tap (paste into board/staff meetings or WhatsApp — nothing is sent automatically).
 
 Privacy: reports are generated entirely on this device and never uploaded. Giving detail with names and member contact details appear only if you tick the opt-in boxes, and you are asked to confirm before exporting / printing / copying. Reports containing amounts are in Advanced mode only, and require unlocking when PIN protection for sensitive pages is on.
+
+## What's new in v1.3.0 (assets / QR / claims / users / cloud backup / mobile / org types)
+
+- **Assets**: register with auto codes, categories, location hierarchy (floor → room → cabinet), custodian, warranty, custom fields; lending/returns/overdue, maintenance, kits (borrow the whole set), event reservation conflict checks, consumable low-stock, depreciation estimates (estimates only), health score, bulk update, CSV import/export; stocktake mode with discrepancy reports (missing / extra / misplaced).
+- **Real QR**: generated on-device (no upload), printable labels, member QR alongside Code 39 barcode. Camera scanning needs BarcodeDetector support; **iPhone/iPad Safari does not support it by default** — type the code instead. Images never leave the device.
+- **Expense claims**: submit → leader approval → finance check → approval → payment record; no self-approval; over the threshold (default HK$500, configurable) a second approver is required; advance settlement calculated; records only, no payment handling.
+- **Multi-user**: local users with role templates, PINs and a per-module permission matrix. Local permissions do not replace organisational account security.
+- **Drive / OneDrive backup**: share-sheet save to your own cloud app; advanced bring-your-own OAuth Client ID direct connect; encrypted backups need the master password. This is backup handover, not real-time sync.
+- **Mobile**: thumb bottom navigation with centre scan button; iPhone Safari Share → Add to Home Screen for offline use; desktop for reports, iPad at the door for check-in / asset scanning / stocktake, handed over via backup files. Gentle pop-ups with a bell notification centre.
+- **Organisation types**: church / tutoring centre / activity centre / NGO in Settings; terms adapt (tutoring: students, classes, tuition arrears, cancellation templates). Zero ad slots for every type.
 
 ## What's new in v1.2.0
 

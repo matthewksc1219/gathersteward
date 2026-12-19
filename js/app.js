@@ -33,7 +33,49 @@ function save() {
 try { localStorage.setItem(LS_KEY, JSON.stringify(state));} catch (e) { /* quota */}
 }
 function lang() { return state.settings.lang || 'zh-Hant';}
-function t(k) { return I.t(lang(), k);}
+var ORG_TERMS = {
+  tutoring: {
+    'zh-Hant': { navMembers: '學生名冊', navEvents: '課程班別', navVolunteers: '導師排班',
+      navDonations: '學費收費', addMember: '新增學生', addEvent: '新增班別',
+      memberCode: '學生編號', donor: '繳費者', fund: '課程／類別',
+      checkinTitle: '學生出席', roleAdmin: '中心主任', roleVolunteerLead: '導師',
+      appSub: '補習中心管理', tagline: '學生、課程、點名、學費、資產、報銷，一個程式搞掂' },
+    'zh-Hans': { navMembers: '学生名册', navEvents: '课程班别', navVolunteers: '导师排班',
+      navDonations: '学费收费', addMember: '新增学生', addEvent: '新增班别',
+      memberCode: '学生编号', donor: '缴费者', fund: '课程／类别',
+      checkinTitle: '学生出席', roleAdmin: '中心主任', roleVolunteerLead: '导师',
+      appSub: '补习中心管理', tagline: '学生、课程、点名、学费、资产、报销，一个程式搞定' },
+    'en': { navMembers: 'Students', navEvents: 'Classes', navVolunteers: 'Tutor roster',
+      navDonations: 'Tuition fees', addMember: 'Add student', addEvent: 'Add class',
+      memberCode: 'Student code', donor: 'Payer', fund: 'Course / category',
+      checkinTitle: 'Student attendance', roleAdmin: 'Centre director',
+      roleVolunteerLead: 'Tutor', appSub: 'Tutoring centre manager',
+      tagline: 'Students, classes, attendance, fees, assets and claims in one app' }
+  },
+  activity: {
+    'zh-Hant': { navMembers: '參加者名冊', navVolunteers: '導師／義工排班',
+      navDonations: '活動收費', addMember: '新增參加者', donor: '繳費者',
+      appSub: '活動中心管理', tagline: '活動報名、點名、場地器材、收費、報銷，一個程式搞掂' },
+    'zh-Hans': { navMembers: '参加者名册', navVolunteers: '导师／义工排班',
+      navDonations: '活动收费', addMember: '新增参加者', donor: '缴费者',
+      appSub: '活动中心管理', tagline: '活动报名、点名、场地器材、收费、报销，一个程式搞定' },
+    'en': { navMembers: 'Participants', navVolunteers: 'Instructor / volunteer roster',
+      navDonations: 'Activity fees', addMember: 'Add participant', donor: 'Payer',
+      appSub: 'Activity centre manager',
+      tagline: 'Registration, check-in, venues, equipment, fees and claims in one app' }
+  },
+  ngo: {
+    'zh-Hant': { appSub: '社區機構管理' },
+    'zh-Hans': { appSub: '社区机构管理' },
+    'en': { appSub: 'Community organisation manager' }
+  }
+};
+function orgType() { return state.settings.orgType || 'church'; }
+function t(k) {
+  var terms = ORG_TERMS[orgType()];
+  if (terms && terms[lang()] && terms[lang()][k]) return terms[lang()][k];
+  return I.t(lang(), k);
+}
 function esc(s) { return C.escapeHtml(s);}
 function mode() { return state.settings.mode || 'general';}
 function isAdv() { return mode() === 'advanced';}
@@ -141,6 +183,8 @@ var NAV = [
 { id: 'checkin', key: 'navCheckin', adv: false},
 { id: 'volunteers', key: 'navVolunteers', adv: false},
 { id: 'notices', key: 'navNotices', adv: false},
+{ id: 'assets', key: 'navAssets', adv: false},
+{ id: 'claims', key: 'navClaims', adv: false},
 { id: 'members', key: 'navMembers', adv: true},
 { id: 'donations', key: 'navDonations', adv: true},
 { id: 'reports', key: 'navReports', adv: true},
@@ -161,7 +205,12 @@ $('#modeBtn').setAttribute('aria-label', t('switchMode'));
 $('#lockBtn').hidden =!state.settings.pinHash;
 $('#footerNote').textContent = t('privacyNote') + ' ' + t('offlineNote') +
 ' GatherSteward v' + C.VERSION;
-var nav = NAV.filter(function (n) { return isAdv() ||!n.adv;});
+var NAV_MODULE = { events: 'events', checkin: 'checkin', members: 'members',
+donations: 'donations', claims: 'claims', assets: 'assets', notices: 'notices',
+reports: 'reports', settings: 'settings', volunteers: 'events', ai: 'settings' };
+var nav = NAV.filter(function (n) {
+return (isAdv() ||!n.adv) && (!NAV_MODULE[n.id] || can(NAV_MODULE[n.id], 'view'));
+});
 if (!nav.some(function (n) { return n.id === view;})) view = 'today';
 $('#mainNav').innerHTML = nav.map(function (n) {
 return '<button type="button" class="nav-btn" data-view="' + n.id + '"' +
@@ -208,6 +257,25 @@ var pendSwaps = (state.swapRequests || []).filter(function (w) { return w.status
 if (pendSwaps) {
 html += '<div class="notice-box"><strong>' + esc(t('pendingSwaps')) + '：' + pendSwaps +
 '</strong> <button class="btn btn-sm" data-goto="volunteers" type="button">' + esc(t('viewAll')) + '</button></div>';
+}
+var assetAlertCount = 0, claimsPendingCount = 0;
+try {
+var aa = C.assetAlerts(state, today);
+assetAlertCount = aa.overdue.length + aa.maintenanceOpen.length +
+aa.warrantyExpired.length + aa.lowStock.length;
+claimsPendingCount = C.claimsSummary(state,
+{ from: '0000-01-01', to: '9999-12-31' }).pendingApproval +
+C.claimsSummary(state, { from: '0000-01-01', to: '9999-12-31' }).pendingPayment;
+} catch (e) { /* ignore */ }
+if (assetAlertCount && can('assets', 'view')) {
+html += '<div class="notice-box warn-box"><strong>⚠ ' + esc(t('todayAssetAlerts')) +
+'：' + assetAlertCount + '</strong> <button class="btn btn-sm" data-goto="assets" type="button">' +
+esc(t('viewAll')) + '</button></div>';
+}
+if (claimsPendingCount && can('claims', 'view')) {
+html += '<div class="notice-box"><strong>' + esc(t('todayClaimsPending')) + '：' +
+claimsPendingCount + '</strong> <button class="btn btn-sm" data-goto="claims" type="button">' +
+esc(t('viewAll')) + '</button></div>';
 }
 html += '<div class="grid grid-3">' +
 statCard(t('upcomingEvents'), upcoming.length, 'events') +
@@ -312,7 +380,10 @@ if (ev) { Object.assign(ev, data);}
 else {
 data.id = C.uid('ev');
 var list = C.expandRecurrence(data, data.recurrence === 'none'? 1: (parseInt(d.recurCount, 10) || 1));
+var venueClash = list.some(function (e) {
+return C.venueConflicts(state, e).length > 0;});
 list.forEach(function (e) { state.events.push(e);});
+if (venueClash) setTimeout(function () { toast('⚠ ' + t('venueConflict')); }, 50);
 }
 save(); render(); toast(t('saved'));
 });
@@ -367,7 +438,7 @@ esc(e.date + ' ' + e.title) + '</option>';
 '<button class="btn btn-primary btn-big" id="codeBtn" type="button">' + esc(t('present')) + '</button>' +
 '<button class="btn btn-accent btn-big" id="scanBtn" type="button">📷 ' + esc(t('scanCode')) + '</button>' +
 '<button class="btn" id="printSheetBtn" type="button">' + esc(t('printSheet')) + '</button></div>' +
-'<p class="item-meta">' + esc(t('barcodeNote')) + '</p></div>';
+"<p class=\"item-meta\">" + esc(t('qrNote')) + ' ' + esc(t('scanLimitNote')) + '</p></div>';
 var ev = eventById(checkinEventId);
 if (!ev) return html + '<div class="card"><p>' + esc(t('noData')) + '</p></div>';
 var stats = C.attendanceStats(state, ev.id);
@@ -454,7 +525,7 @@ return '<div class="list-item"><div><span class="item-title">' + esc(m.name) + '
 '<div class="item-meta">' + esc([m.phone, m.email].filter(Boolean).join(' · ')) +
 (m.consent? '': ' · ⚠ ' + esc(t('consent'))) + '</div></div>' +
 '<div class="row"><button class="btn btn-sm" data-barcode="' + m.id + '" type="button">' +
-esc(t('showBarcode')) + '</button><button class="btn btn-sm" data-editmember="' + m.id + '" type="button">' +
+esc(t('showQR')) + '</button><button class="btn btn-sm" data-editmember="' + m.id + '" type="button">' +
 esc(t('edit')) + '</button><button class="btn btn-sm btn-danger" data-delmember="' + m.id +
 '" type="button">' + esc(t('delete')) + '</button></div></div>';
 }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
@@ -471,6 +542,7 @@ field(t('group'), 'group', m.group) +
 field(t('family'), 'family', m.family || '') +
 field(t('tags'), 'tags', (m.tags || []).join(';')) +
 field(t('emergency'), 'emergency', m.emergency) + '</div>' +
+field(t('monthlyFee'), 'monthlyFee', m.monthlyFee || '', 'type="number" min="0" step="0.01"') +
 field(t('pickupPersons'), 'pickupPersons', m.pickupPersons || '') +
 field(t('pickupCode'), 'pickupCode', m.pickupCode || '') +
 checkField(t('consent'), 'consent', m.consent) +
@@ -480,7 +552,8 @@ areaField(t('note'), 'note', m.note),
 function (d) {
 if (!d.name) { toast(t('required')); return false;}
 var data = { name: d.name, phone: d.phone, email: d.email, group: d.group,
-family: d.family, pickupPersons: d.pickupPersons, pickupCode: d.pickupCode,
+family: d.family, monthlyFee: C.round2(C.num(d.monthlyFee)),
+pickupPersons: d.pickupPersons, pickupCode: d.pickupCode,
 tags: d.tags.split(/[;；]/).map(function (s) { return s.trim();}).filter(Boolean),
 consent: d.consent, emergency: d.emergency, childNote: d.childNote,
 isChild: d.isChild, note: d.note};
@@ -524,7 +597,25 @@ esc(d.anonymous? t('anonymous'): d.donor) + '</td><td>' + esc(d.fund) +
 '</div></td></tr>';
 }).join('') + '</tbody></table></div>' +
 (list.length? '': '<p>' + esc(t('noData')) + '</p>') + '</div>';
-return html;
+return html + feeChargesHtml();
+}
+function feeChargesHtml() {
+if (orgType() !== 'tutoring' && orgType() !== 'activity') return '';
+var fs = C.feeSummary(state, C.todayStr().slice(0, 7));
+return '<h2>' + esc(t('feeCharges')) + '（' + esc(fs.month) + '）</h2>' +
+'<div class="card"><p class="item-meta">' + esc(t('feeNote')) + '</p>' +
+'<div class="row"><button class="btn btn-primary" id="addFeeChargeBtn" type="button">' +
+esc(t('addFeeCharges')) + '</button><span>' + esc(t('feeArrears')) + '：' +
+fs.arrearsCount + ' · ' + esc(t('feeOutstanding')) + ' ' +
+esc(C.fmtMoney(fs.totalOutstanding, state.org.currency)) + '</span></div>' +
+fs.rows.map(function (r) {
+return '<div class="list-item"><div><span class="item-title">' + esc(r.name) + '</span>' +
+(r.overdue ? ' <span class="badge badge-warn">' + esc(t('feeArrears')) + '</span>' : '') +
+'<div class="item-meta">' + esc(t('claimAmount')) + ' ' +
+esc(C.fmtMoney(r.amount, state.org.currency)) + ' · ' + esc(t('feePaid')) + ' ' +
+esc(C.fmtMoney(r.paid, state.org.currency)) + ' · ' + esc(t('feeOutstanding')) + ' ' +
+esc(C.fmtMoney(r.outstanding, state.org.currency)) + '</div></div></div>';
+}).join('') + '</div>';
 }
 function openDonationForm() {
 var funds = Array.from(new Set(state.donations.map(function (d) { return d.fund;}).filter(Boolean)));
@@ -660,10 +751,17 @@ tplReminder: { title: '', body: '溫馨提醒：你已報名嘅活動將於明�
 tplThanks: { title: '', body: '多謝你嘅參與同支持！願主祝福你。'},
 tplUrgent: { title: '', body: '因應突發情況，活動安排有所更改，詳情如下：'}
 };
-var LIB_TEMPLATES = [
-{ id: 'worship', key: 'tplWorship'}, { id: 'event', key: 'tplEvent'},
-{ id: 'volunteer', key: 'tplVolunteer'}, { id: 'thanksGiving', key: 'tplThanksGiving'},
-{ id: 'weather', key: 'tplWeather'}];
+function libTemplates() {
+var base = [{ id: 'event', key: 'tplEvent'},
+{ id: 'volunteer', key: 'tplVolunteer'}, { id: 'weather', key: 'tplWeather'}];
+if (orgType() === 'tutoring') return [
+{ id: 'classCancel', key: 'tplClassCancel'}, { id: 'classMove', key: 'tplClassMove'},
+{ id: 'parentNotice', key: 'tplParentNotice'}].concat(base);
+if (orgType() === 'activity') return [
+{ id: 'activityCancel', key: 'tplActivityCancel'}].concat(base);
+return [{ id: 'worship', key: 'tplWorship'},
+{ id: 'thanksGiving', key: 'tplThanksGiving'}].concat(base);
+}
 function openTemplatePicker(tplId) {
 var lib = (C.NOTICE_TEMPLATES[lang()] || C.NOTICE_TEMPLATES['zh-Hant'])[tplId];
 if (!lib) return;
@@ -690,7 +788,7 @@ var html = '<h1>' + esc(t('navNotices')) + '</h1>' +
 '<div class="row" style="margin-bottom:1.1rem">' +
 '<button class="btn btn-primary btn-big" id="addNoticeBtn" type="button">＋ ' + esc(t('addNotice')) + '</button>' +
 '</div><div class="card"><h2 style="margin-top:0">' + esc(t('templateLibrary')) + '</h2>' +
-'<div class="row">' + LIB_TEMPLATES.map(function (tp) {
+'<div class="row">' + libTemplates().map(function (tp) {
 return '<button class="btn" data-libtemplate="' + tp.id + '" type="button">' + esc(t(tp.key)) + '</button>';
 }).join('') + Object.keys(TEMPLATES).map(function (k) {
 return '<button class="btn" data-template="' + k + '" type="button">' + esc(t(k)) + '</button>';
@@ -758,7 +856,8 @@ Math.round(obj[k] / max * 100) + '%"></div></div>' +
 
 /* ---------- report centre (v1.1.0) ---------- */
 var REPORT_TYPE_KEYS = { summary: 'repSummary', events: 'repEvents', members: 'repMembers',
-donations: 'repDonations', volunteers: 'repVolunteers', notices: 'repNotices'};
+donations: 'repDonations', volunteers: 'repVolunteers', notices: 'repNotices',
+assets: 'repAssets', claims: 'repClaims'};
 var REPORT_SUMMARY_KEYS = { eventCount: 'mEventCount', attendedVisits: 'mAttendedVisits',
 attendanceRate: 'attendanceRate', newMembers: 'mNewMembers', volunteerHours: 'volunteerHours',
 donationCount: 'mDonationCount', donationTotal: 'mDonationTotal', confirmed: 'confirmed',
@@ -768,20 +867,38 @@ childCount: 'mChildCount', verifiedTotal: 'mVerifiedTotal',
 pendingVerifyCount: 'mPendingVerifyCount', pendingTotal: 'mPendingTotal',
 shiftCount: 'mShiftCount', volunteerCount: 'mVolunteerCount',
 vacancyShifts: 'mVacancyShifts', missingPeople: 'mMissingPeople', fillRate: 'mFillRate',
-noticeTotal: 'mNoticeTotal', noticeSent: 'mNoticeSent', noticeDraft: 'mNoticeDraft'};
+noticeTotal: 'mNoticeTotal', noticeSent: 'mNoticeSent', noticeDraft: 'mNoticeDraft',
+assetTotal: 'mAssetTotal', assetAvailable: 'mAssetAvailable',
+assetBorrowed: 'mAssetBorrowed', assetOverdue: 'mAssetOverdue',
+assetMaintenanceOpen: 'mAssetMaintenanceOpen', assetHealthScore: 'mAssetHealthScore',
+assetTotalCost: 'mAssetTotalCost', assetCurrentValue: 'mAssetCurrentValue',
+maintenanceCost: 'mMaintenanceCost', claimCount: 'mClaimCount',
+claimTotal: 'mClaimTotal', claimPendingApproval: 'mClaimPendingApproval',
+claimPendingApprovalAmt: 'mClaimPendingApprovalAmt',
+claimPendingPayment: 'mClaimPendingPayment',
+claimPendingPaymentAmt: 'mClaimPendingPaymentAmt', claimPaidAmt: 'mClaimPaidAmt'};
 var REPORT_TABLE_KEYS = { byFund: 'byFund', byMethod: 'byMethod', byMonth: 'month',
 events: 'navEvents', byGroup: 'tblByGroup', byTag: 'tblByTag',
 memberDetail: 'tblMemberDetail', donationDetail: 'tblDonationDetail',
 perVolunteer: 'tblPerVolunteer', vacancies: 'tblVacancies', notices: 'tblNotices',
 byAudience: 'tblByAudience', attendedByEvent: 'chartAttendedByEvent', byRole: 'chartByRole',
-byFamily: 'tblByFamily', bySmallGroup: 'tblBySmallGroup', byFamilyAttendance: 'tblByFamilyAttendance'};
+byFamily: 'tblByFamily', bySmallGroup: 'tblBySmallGroup', byFamilyAttendance: 'tblByFamilyAttendance',
+assetByCategory: 'tblAssetByCategory', assetByLocation: 'tblAssetByLocation',
+assetByStatus: 'tblAssetByStatus', assetOverdueLoans: 'tblAssetOverdueLoans',
+assetMaintenance: 'tblAssetMaintenance', stocktakeResult: 'tblStocktakeResult',
+claimsByCategory: 'tblClaimsByCategory', claimsByEvent: 'tblClaimsByEvent',
+claimsByClaimant: 'tblClaimsByClaimant', claimsByStatus: 'tblClaimsByStatus',
+claimDetail: 'tblClaimDetail'};
 var REPORT_COL_KEYS = { label: 'colLabel', amount: 'amount', count: 'count', title: 'colTitle',
 date: 'date', confirmed: 'confirmed', waitlist: 'waitlist', attended: 'attended',
 late: 'late', absent: 'absent', rate: 'colRate', code: 'memberCode', name: 'name',
 group: 'group', phone: 'phone', email: 'email', consent: 'consent', donor: 'donor',
 fund: 'fund', method: 'method', receiptNo: 'receiptNo', status: 'status', role: 'role',
 hours: 'volunteerHours', shifts: 'colShifts', needed: 'needed', assigned: 'colAssigned',
-missing: 'colMissing', audience: 'audience', family: 'family'};
+missing: 'colMissing', audience: 'audience', family: 'family',
+borrower: 'colBorrower', dueDate: 'colDueDate', daysOverdue: 'colDaysOverdue',
+issue: 'colIssue', vendor: 'colVendor', claimNo: 'colClaimNo',
+claimant: 'colClaimant', category: 'colCategory'};
 function reportRange() {
 if (reportPreset === 'custom' && reportFrom && reportTo) {
 return C.dateRange('custom', C.todayStr(), reportFrom, reportTo);
@@ -804,8 +921,16 @@ if (val == null || val === '') return col === 'donor'? t('anonymous'): '—';
 if (col === 'amount') return C.fmtMoney(val, state.org.currency);
 if (col === 'rate') return val + '%';
 if (col === 'consent') return val === 'Y'? t('yes'): t('no');
-if (col === 'status') return t(val === 'verified'? 'verified':
+if (col === 'category') return claimCatLabel(val);
+if (col === 'label' && C.ASSET_CATEGORIES.indexOf(val) >= 0) return catLabel(val);
+if (col === 'label' && C.ASSET_STATUSES.indexOf(val) >= 0) return assetStatusLabel(val);
+if (col === 'label' && C.CLAIM_CATEGORIES.indexOf(val) >= 0) return claimCatLabel(val);
+if (col === 'status') {
+if (['draft','submitted','leaderApproved','financeChecked','approved','paid','completed','returned','rejected'].indexOf(val) >= 0)
+return claimStatusLabel(val);
+return t(val === 'verified'? 'verified':
 val === 'sent'? 'sent': val === 'draft'? 'draft': 'pendingVerify');
+}
 return String(val);
 }
 function reportTableHtml(tb) {
@@ -1076,6 +1201,1745 @@ var submit = $('#modalForm button[type="submit"]');
 if (submit) submit.textContent = t('confirmSend');
 }
 
+/* ================= v1.3.0 assets / claims / users / cloud / mobile ================= */
+var assetQuery = '', assetCat = '', assetStatusFilter = '';
+var selectedAssets = {};
+var selectedAssetId = '';
+var claimStatusFilter = '';
+var stocktakeLocation = '';
+var LS_CLOUD = 'gathersteward-cloud-v1';
+var cloudTokens = { google: '', microsoft: '' };
+var deferredInstall = null;
+window.addEventListener('beforeinstallprompt', function (e) {
+  e.preventDefault(); deferredInstall = e;
+});
+function curUser() {
+  var id = sessionStorage.getItem('gathersteward-current-user') ||
+    state.settings.currentUserId || '';
+  return (state.users || []).find(function (u) { return u.id === id && !u.disabled; }) || null;
+}
+function can(mod, act) { return C.userCan(curUser(), mod, act || 'view'); }
+function actor() {
+  var u = curUser();
+  return u ? u.name : (state.settings.actorName || '');
+}
+function needPerm(mod, act) {
+  if (can(mod, act)) return true;
+  toast(t('noPermission')); return false;
+}
+function catLabel(cat) {
+  var map = { audio: 'catAudio', display: 'catDisplay', instrument: 'catInstrument',
+    computer: 'catComputer', furniture: 'catFurniture', kitchen: 'catKitchen',
+    children: 'catChildren', consumable: 'catConsumable', other: 'catOther' };
+  return t(map[cat] || 'catOther');
+}
+function assetStatusLabel(st) {
+  var map = { available: 'stAvailable', borrowed: 'stBorrowed',
+    maintenance: 'stMaintenance', lost: 'stLost', retired: 'stRetired' };
+  return t(map[st] || 'stAvailable');
+}
+function claimCatLabel(cat) {
+  var map = { supplies: 'ccSupplies', transport: 'ccTransport', meals: 'ccMeals',
+    venue: 'ccVenue', av: 'ccAv', repair: 'ccRepair',
+    stationery: 'ccStationery', other: 'ccOther' };
+  return map[cat] ? t(map[cat]) : cat;
+}
+function claimStatusLabel(st) {
+  var map = { draft: 'csDraft', submitted: 'csSubmitted',
+    leaderApproved: 'csLeaderApproved', financeChecked: 'csFinanceChecked',
+    approved: 'csApproved', paid: 'csPaid', completed: 'csCompleted',
+    returned: 'csReturned', rejected: 'csRejected' };
+  return t(map[st] || 'csDraft');
+}
+function roleLabel(role) {
+  var map = { admin: 'roleAdmin', pastor: 'rolePastor', secretary: 'roleSecretary',
+    finance: 'roleFinance', volunteerLead: 'roleVolunteerLead',
+    reception: 'roleReception', readonly: 'roleReadonly' };
+  return t(map[role] || 'roleReadonly');
+}
+function pricesVisible() {
+  if (!isAdv() && state.settings.hideAmounts) return false;
+  if (state.settings.pinHash && state.settings.lockSensitive && !unlocked) return false;
+  return can('assets', 'view');
+}
+function qrSvg(text, px) {
+  var q = C.qrEncode(text);
+  if (!q) return '';
+  var size = q.size, border = 2, total = size + border * 2;
+  var d = '';
+  for (var r = 0; r < size; r++) {
+    var c = 0;
+    while (c < size) {
+      if (q.modules[r][c]) {
+        var start = c;
+        while (c < size && q.modules[r][c]) c++;
+        d += 'M' + (start + border) + ' ' + (r + border) + 'h' + (c - start) + 'v1h-' + (c - start) + 'z';
+      } else c++;
+    }
+  }
+  return '<svg class="qr-svg" width="' + (px || 180) + '" height="' + (px || 180) +
+    '" viewBox="0 0 ' + total + ' ' + total + '" role="img" aria-label="QR ' +
+    esc(text) + '" style="background:#fff"><path d="' + d + '" fill="#111"/></svg>';
+}
+function showAssetQR(a) {
+  openModal(t('assetQR') + ' · ' + a.name,
+    '<div style="text-align:center">' + qrSvg('GSASSET:' + a.code, 220) +
+    '<div class="item-title">' + esc(a.code) + '</div><div class="item-meta">' +
+    esc(a.name) + (C.assetLocation(a) ? ' · ' + esc(C.assetLocation(a)) : '') +
+    '</div>' + barcodeSvg(a.code) +
+    '<p class="item-meta">' + esc(t('qrNote')) + '</p></div>',
+    function () { return true; });
+  var submit = $('#modalForm button[type="submit"]');
+  if (submit) submit.textContent = t('close');
+}
+function assetLabelHtml(a) {
+  return '<div class="asset-label">' + qrSvg('GSASSET:' + a.code, 120) +
+    '<div><div class="item-title">' + esc(a.code) + '</div><div>' + esc(a.name) +
+    '</div><div class="item-meta">' + esc(C.assetLocation(a)) + '</div></div></div>';
+}
+function printAssetLabels(list) {
+  printHtml(t('printLabels'),
+    '<div class="label-grid">' + list.map(assetLabelHtml).join('') + '</div>');
+}
+function openAssetDetail(a) {
+  if (!a) { toast(t('assetNotFound')); return; }
+  selectedAssetId = a.id;
+  var loans = C.activeLoans(state, a.id);
+  var dep = C.assetDepreciation(a, C.todayStr());
+  var body = '<div style="text-align:center">' + qrSvg('GSASSET:' + a.code, 170) +
+    '<div class="item-title">' + esc(a.code) + ' · ' + esc(a.name) + '</div>' +
+    '<div class="item-meta">' + esc(catLabel(a.category)) + ' · ' +
+    esc(assetStatusLabel(a.status)) + ' · ' + esc(t('availableQty')) + ' ' +
+    C.assetAvailableQty(state, a) + '/' + (a.quantity || 1) + '<br>' +
+    esc(C.assetLocation(a)) + (a.custodian ? ' · ' + esc(a.custodian) : '') +
+    (pricesVisible() && a.purchasePrice ? '<br>' + esc(t('purchasePrice')) + ' ' +
+      esc(C.fmtMoney(a.purchasePrice, state.org.currency)) + ' · ' +
+      esc(t('currentValue')) + ' ' + esc(C.fmtMoney(dep.currentValue, state.org.currency)) : '') +
+    '</div></div>' +
+    (loans.length ? '<div class="notice-box warn-box">' + loans.map(function (l) {
+      return esc(l.borrower) + ' · ' + esc(t('dueDate')) + ' ' + esc(l.dueDate || '—');
+    }).join('<br>') + '</div>' : '') +
+    '<div class="row" style="margin-top:1rem">' +
+    (loans.length
+      ? '<button class="btn btn-primary btn-big" id="detailReturnBtn" type="button">' + esc(t('returnAsset')) + '</button>'
+      : '<button class="btn btn-primary btn-big" id="detailBorrowBtn" type="button">' + esc(t('borrow')) + '</button>') +
+    '<button class="btn btn-big" id="detailMaintBtn" type="button">' + esc(t('maintenance')) + '</button>' +
+    '<button class="btn btn-big" id="detailStockBtn" type="button">' + esc(t('stocktake')) + '</button></div>';
+  openModal(t('openAsset'), body, function () { return true; });
+  var submit = $('#modalForm button[type="submit"]');
+  if (submit) submit.textContent = t('close');
+  var bb = $('#detailBorrowBtn');
+  if (bb) bb.onclick = function () { closeModal(); openBorrowForm(a); };
+  var rb = $('#detailReturnBtn');
+  if (rb) rb.onclick = function () {
+    loans.forEach(function (l) { C.returnAsset(state, l.id, { actor: actor() }); });
+    save(); closeModal(); render(); toast(t('returnAsset') + ' ✓');
+  };
+  var mb = $('#detailMaintBtn');
+  if (mb) mb.onclick = function () { closeModal(); openMaintenanceForm(a); };
+  var sb = $('#detailStockBtn');
+  if (sb) sb.onclick = function () {
+    closeModal(); view = 'assets'; render();
+    var open = (state.stocktakes || []).find(function (s) { return s.status === 'open'; });
+    if (open) {
+      var res = C.markStocktake(state, open.id, a.code, '', actor());
+      save(); render(); toast(res.ok ? t('stocktakeChecked') + '：' + a.code : t('error'));
+    } else toast(t('startStocktake'));
+  };
+}
+function handleScanned(raw) {
+  var parsed = C.parseScannedCode(raw);
+  if (parsed.kind === 'asset') {
+    var a = C.assetByCode(state, parsed.code);
+    if (a) { openAssetDetail(a); return true; }
+    toast(t('assetNotFound') + ' ' + parsed.code); return true;
+  }
+  if (parsed.kind === 'member') {
+    if (checkinEventId) {
+      var res = C.checkinByCode(state, checkinEventId, parsed.code);
+      if (res.ok) { save(); render(); toast(t('present') + '：' + res.registration.name); }
+      else toast(t(res.error === 'not-registered' ? 'notRegistered' : 'codeNotFound'));
+    } else { view = 'checkin'; render(); toast(parsed.code); }
+    return true;
+  }
+  return false;
+}
+function startScanGeneric(onCode, title) {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia) {
+    toast(t('scanUnsupported')); return;
+  }
+  var detector;
+  try {
+    detector = new window.BarcodeDetector({ formats: ['qr_code', 'code_39', 'code_128'] });
+  } catch (e) { toast(t('scanUnsupported')); return; }
+  openModal(title || t('scanCenter'),
+    '<p class="item-meta">' + esc(t('scanHint')) + '<br>' + esc(t('scanLimitNote')) + '</p>' +
+    '<video id="scanVideo" playsinline muted style="width:100%;border-radius:12px;background:#000"></video>',
+    function () { stopScan(); });
+  var submit = $('#modalForm button[type="submit"]');
+  if (submit) submit.textContent = t('scanStop');
+  var cancelBtn = $('#modalCancel');
+  if (cancelBtn) cancelBtn.onclick = stopScan;
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+    .then(function (stream) {
+      scanStream = stream;
+      var video = $('#scanVideo');
+      if (!video) { stopScan(); return; }
+      video.srcObject = stream; video.play();
+      scanTimer = setInterval(function () {
+        detector.detect(video).then(function (codes) {
+          if (!codes.length) return;
+          var raw = codes[0].rawValue;
+          stopScan();
+          if (onCode) onCode(raw); else handleScanned(raw);
+        }).catch(function () { /* frame not ready */ });
+      }, 350);
+    }).catch(function () { toast(t('scanUnsupported')); closeModal(); });
+}
+function assetRowHtml(a) {
+  var avail = C.assetAvailableQty(state, a);
+  var dep = C.assetDepreciation(a, C.todayStr());
+  var low = a.isConsumable && a.minQty > 0 && a.quantity <= a.minQty;
+  return '<div class="list-item asset-item"><div>' +
+    (isAdv() ? '<label class="check-field" style="display:inline-flex"><input type="checkbox" data-assetselect="' +
+      a.id + '"' + (selectedAssets[a.id] ? ' checked' : '') + ' aria-label="' + esc(a.code) + '"></label> ' : '') +
+    '<span class="item-title">' + esc(a.name) + '</span> <span class="badge">' + esc(a.code) + '</span> ' +
+    '<span class="badge">' + esc(catLabel(a.category)) + '</span> ' +
+    '<span class="badge' + (a.status === 'available' ? ' badge-ok' : ' badge-warn') + '">' +
+    esc(assetStatusLabel(a.status)) + '</span>' +
+    (low ? ' <span class="badge badge-warn">⚠ ' + esc(t('lowStock')) + '</span>' : '') +
+    '<div class="item-meta">' + esc(C.assetLocation(a) || '—') +
+    (a.custodian ? ' · ' + esc(a.custodian) : '') + ' · ' + esc(t('quantity')) + ' ' +
+    (a.quantity || 1) + ' · ' + esc(t('availableQty')) + ' ' + avail +
+    (a.warrantyUntil ? ' · ' + esc(t('warrantyUntil')) + ' ' + esc(a.warrantyUntil) : '') +
+    (pricesVisible() && a.purchasePrice ? ' · ' + esc(C.fmtMoney(dep.currentValue, state.org.currency)) : '') +
+    (a.custom && Object.keys(a.custom).length ? '<br>' + esc(Object.keys(a.custom).map(function (k) {
+      return k + '=' + a.custom[k]; }).join(' · ')) : '') +
+    '</div></div><div class="row">' +
+    '<button class="btn btn-sm" data-assetqr="' + a.id + '" type="button">' + esc(t('showQR')) + '</button>' +
+    (avail > 0
+      ? '<button class="btn btn-sm btn-primary" data-assetborrow="' + a.id + '" type="button">' + esc(t('borrow')) + '</button>'
+      : '') +
+    (C.activeLoans(state, a.id).length
+      ? '<button class="btn btn-sm btn-accent" data-assetreturn="' + a.id + '" type="button">' + esc(t('returnAsset')) + '</button>'
+      : '') +
+    (isAdv() ? '<button class="btn btn-sm" data-assetmaint="' + a.id + '" type="button">' + esc(t('maintenance')) + '</button>' +
+      '<button class="btn btn-sm" data-assetreserve="' + a.id + '" type="button">' + esc(t('reservations')) + '</button>' +
+      (a.isConsumable ? '<button class="btn btn-sm" data-assetconsume="' + a.id + '" type="button">' + esc(t('consume')) + '</button>' +
+        '<button class="btn btn-sm" data-assetrestock="' + a.id + '" type="button">' + esc(t('restock')) + '</button>' : '') +
+      '<button class="btn btn-sm" data-assetedit="' + a.id + '" type="button">' + esc(t('edit')) + '</button>' +
+      '<button class="btn btn-sm btn-danger" data-assetdel="' + a.id + '" type="button">' + esc(t('delete')) + '</button>' : '') +
+    '</div></div>';
+}
+function viewAssets() {
+  var today = C.todayStr();
+  var alerts = C.assetAlerts(state, today);
+  var health = C.assetHealth(state, today);
+  var html = '<h1>' + esc(t('assetsTitle')) + '（' + (state.assets || []).length + '）</h1>' +
+    '<p class="lead">' + esc(t('assetLead')) + '</p>';
+  if (!can('assets', 'view')) return html + '<div class="card"><p>' + esc(t('noPermission')) + '</p></div>';
+  html += '<div class="card scan-card"><div class="row">' +
+    '<button class="btn btn-accent btn-big scan-big" id="assetScanBtn" type="button">📷 ' +
+    esc(t('scanAsset')) + '</button>' +
+    '<input id="assetCodeInput" placeholder="' + esc(t('enterAssetCode')) +
+    '" style="flex:1;min-width:180px" aria-label="' + esc(t('enterAssetCode')) + '">' +
+    '<button class="btn btn-primary btn-big" id="assetCodeBtn" type="button">' + esc(t('openAsset')) + '</button></div>' +
+    '<p class="item-meta">' + esc(isAdv() ? t('scanLimitNote') : t('generalScanHint')) + '</p></div>';
+  var alertCount = alerts.overdue.length + alerts.maintenanceOpen.length +
+    alerts.warrantyExpired.length + alerts.lowStock.length + alerts.lost.length;
+  if (alertCount) {
+    html += '<div class="notice-box warn-box" role="alert"><strong>⚠ ' + esc(t('assetAlerts')) +
+      '</strong><br>' +
+      (alerts.overdue.length ? esc(t('overdue')) + ' ' + alerts.overdue.length + '：' +
+        alerts.overdue.slice(0, 5).map(function (o) {
+          return esc((o.asset ? o.asset.name : o.loan.code) + '（' + o.loan.borrower + '）');
+        }).join('、') + '<br>' : '') +
+      (alerts.maintenanceOpen.length ? esc(t('maintenanceOpen')) + ' ' + alerts.maintenanceOpen.length + '<br>' : '') +
+      (alerts.warrantyExpired.length ? esc(t('warrantyExpired')) + ' ' + alerts.warrantyExpired.length + '<br>' : '') +
+      (alerts.warrantySoon.length ? esc(t('warrantySoon')) + ' ' + alerts.warrantySoon.length + '<br>' : '') +
+      (alerts.lowStock.length ? esc(t('lowStock')) + '：' +
+        alerts.lowStock.map(function (a) { return esc(a.name); }).join('、') + '<br>' : '') +
+      (alerts.lost.length ? esc(t('stLost')) + ' ' + alerts.lost.length : '') +
+      '</div>';
+  }
+  if (!isAdv()) {
+    var simple = (state.assets || []).filter(function (a) { return a.status !== 'retired'; });
+    html += '<div class="card">' + (simple.map(assetRowHtml).join('') ||
+      '<p>' + esc(t('noData')) + '</p>') + '</div>';
+    return html;
+  }
+  var asum = C.assetSummary(state, { from: '0000-01-01', to: '9999-12-31' }, today);
+  html += '<div class="grid grid-3">' +
+    statCard(t('healthScore'), health.score, 'assets') +
+    statCard(t('mAssetAvailable'), asum.available, 'assets') +
+    statCard(t('mAssetBorrowed'), asum.borrowed, 'assets') + '</div>';
+  if (pricesVisible()) {
+    html += '<div class="card"><div class="row"><span>' + esc(t('totalCost')) + '：<strong>' +
+      esc(C.fmtMoney(asum.totalCost, state.org.currency)) + '</strong></span><span>' +
+      esc(t('currentValue')) + '：<strong>' + esc(C.fmtMoney(asum.currentValue, state.org.currency)) +
+      '</strong></span></div><p class="item-meta">' + esc(t('depreciationNote')) + '</p></div>';
+  } else {
+    html += '<p class="item-meta">' + esc(t('priceHidden')) + '</p>';
+  }
+  html += '<div class="card"><div class="row">' +
+    '<input id="assetSearch" placeholder="' + esc(t('searchAssets')) + '" value="' + esc(assetQuery) +
+    '" style="flex:2;min-width:200px" aria-label="' + esc(t('search')) + '">' +
+    '<select id="assetCatSel" aria-label="' + esc(t('assetCategory')) + '"><option value="">' +
+    esc(t('allCategories')) + '</option>' + C.ASSET_CATEGORIES.map(function (c) {
+      return '<option value="' + c + '"' + (c === assetCat ? ' selected' : '') + '>' + esc(catLabel(c)) + '</option>';
+    }).join('') + '</select>' +
+    '<select id="assetStatusSel" aria-label="' + esc(t('assetStatus')) + '"><option value="">' +
+    esc(t('allStatuses')) + '</option>' + C.ASSET_STATUSES.map(function (st) {
+      return '<option value="' + st + '"' + (st === assetStatusFilter ? ' selected' : '') + '>' +
+        esc(assetStatusLabel(st)) + '</option>';
+    }).join('') + '</select>' +
+    '<button class="btn btn-primary" id="addAssetBtn" type="button">＋ ' + esc(t('addAsset')) + '</button>' +
+    '<button class="btn" id="exportAssetsBtn" type="button">' + esc(t('exportCSV')) + '</button>' +
+    '<label class="btn" style="display:inline-flex;align-items:center">' + esc(t('importCSV')) +
+    '<input type="file" id="importAssetsFile" accept=".csv,text/csv" hidden></label>' +
+    '<button class="btn" id="printAllLabelsBtn" type="button">' + esc(t('printLabels')) + '</button>' +
+    '</div><p class="item-meta">' + esc(t('importAssetsHint')) + '</p>' +
+    '<div class="row"><span>' + esc(t('selectedCount')) + '：<strong id="assetSelCount">' +
+    Object.keys(selectedAssets).filter(function (k) { return selectedAssets[k]; }).length +
+    '</strong></span><button class="btn btn-sm" id="batchAssetBtn" type="button">' +
+    esc(t('batchUpdate')) + '</button><button class="btn btn-sm" id="batchLabelsBtn" type="button">' +
+    esc(t('printLabels')) + '</button><span class="item-meta">' + esc(t('batchHint')) + '</span></div></div>';
+  var list = (state.assets || []).filter(function (a) {
+    if (assetCat && a.category !== assetCat) return false;
+    if (assetStatusFilter && a.status !== assetStatusFilter) return false;
+    if (!assetQuery) return true;
+    var q = assetQuery.toLowerCase();
+    return [a.code, a.name, a.location, a.floor, a.cabinet, a.custodian, a.serial]
+      .join(' ').toLowerCase().indexOf(q) >= 0;
+  });
+  var detail = selectedAssetId ? C.assetById(state, selectedAssetId) : null;
+  html += '<div class="split-layout"><div class="split-list"><div class="card">' +
+    (list.map(assetRowHtml).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div></div>' +
+    '<div class="split-detail"><div class="card"><h2 style="margin-top:0">' + esc(t('openAsset')) + '</h2>' +
+    (detail ? '<div style="text-align:center">' + qrSvg('GSASSET:' + detail.code, 160) +
+      '<div class="item-title">' + esc(detail.code) + ' · ' + esc(detail.name) + '</div>' +
+      '<div class="item-meta">' + esc(C.assetLocation(detail)) + ' · ' +
+      esc(assetStatusLabel(detail.status)) + '</div></div>'
+      : '<p class="item-meta">' + esc(t('scanAsset')) + ' / ' + esc(t('enterAssetCode')) + '</p>') +
+    '</div></div></div>';
+  /* kits */
+  html += '<h2>' + esc(t('kits')) + '</h2><div class="card">' +
+    ((state.assetKits || []).map(function (k) {
+      return '<div class="list-item"><div><span class="item-title">' + esc(k.name) + '</span>' +
+        '<div class="item-meta">' + (k.assetIds || []).map(function (id) {
+          var a = C.assetById(state, id); return a ? esc(a.name) : id;
+        }).join('、') + '</div></div><div class="row">' +
+        '<button class="btn btn-sm btn-primary" data-borrowkit="' + k.id + '" type="button">' +
+        esc(t('borrowKit')) + '</button>' +
+        '<button class="btn btn-sm btn-danger" data-delkit="' + k.id + '" type="button">' +
+        esc(t('delete')) + '</button></div></div>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') +
+    '<div class="row" style="margin-top:1rem"><button class="btn" id="addKitBtn" type="button">＋ ' +
+    esc(t('addKit')) + '</button></div></div>';
+  /* reservations */
+  var upcomingResv = (state.assetReservations || []).filter(function (r) {
+    return r.status !== 'cancelled' && r.date >= today;
+  }).sort(function (a, b) { return (a.date + a.time) < (b.date + b.time) ? -1 : 1; });
+  html += '<h2>' + esc(t('reservations')) + '</h2><div class="card">' +
+    (upcomingResv.map(function (r) {
+      var a = C.assetById(state, r.assetId);
+      return '<div class="list-item"><div><span class="item-title">' +
+        esc(a ? a.name : r.code) + '</span> · ' + esc(r.title) +
+        '<div class="item-meta">' + esc(r.date) + ' ' + esc(r.time) + '–' + esc(r.endTime) +
+        ' · x' + r.qty + (r.requestedBy ? ' · ' + esc(r.requestedBy) : '') + '</div></div>' +
+        '<button class="btn btn-sm btn-danger" data-delresv="' + r.id + '" type="button">' +
+        esc(t('cancel')) + '</button></div>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+  /* loans + maintenance */
+  var loans = (state.assetLoans || []).slice().sort(function (a, b) {
+    return a.borrowedAt < b.borrowedAt ? 1 : -1;
+  }).slice(0, 30);
+  html += '<h2>' + esc(t('loanHistory')) + '</h2><div class="card">' +
+    (loans.map(function (l) {
+      var a = C.assetById(state, l.assetId);
+      var od = !l.returnedAt && l.dueDate && l.dueDate < today;
+      return '<div class="list-item"><div><span class="item-title">' +
+        esc(a ? a.name : l.code) + '</span> → ' + esc(l.borrower) +
+        (od ? ' <span class="badge badge-warn">' + esc(t('overdue')) + '</span>' : '') +
+        '<div class="item-meta">' + esc(l.borrowedAt) + ' · ' + esc(t('dueDate')) + ' ' +
+        esc(l.dueDate || '—') + (l.eventTitle ? ' · ' + esc(l.eventTitle) : '') +
+        (l.returnedAt ? ' · ' + esc(t('returnAsset')) + ' ' + esc(l.returnedAt) : '') +
+        '</div></div>' + (!l.returnedAt
+          ? '<button class="btn btn-sm btn-accent" data-returnloan="' + l.id + '" type="button">' +
+            esc(t('returnAsset')) + '</button>' : '') + '</div>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+  var maint = (state.assetMaintenance || []).slice().sort(function (a, b) {
+    return a.date < b.date ? 1 : -1;
+  }).slice(0, 30);
+  html += '<h2>' + esc(t('maintenance')) + '</h2><div class="card">' +
+    (maint.map(function (m) {
+      var a = C.assetById(state, m.assetId);
+      return '<div class="list-item"><div><span class="item-title">' +
+        esc(a ? a.name : m.code) + '</span> · ' + esc(m.issue) +
+        '<div class="item-meta">' + esc(m.date) + (m.vendor ? ' · ' + esc(m.vendor) : '') +
+        (pricesVisible() && m.cost ? ' · ' + esc(C.fmtMoney(m.cost, state.org.currency)) : '') +
+        ' · ' + esc(m.done ? t('maintDone') : t('maintenanceOpen')) + '</div></div>' +
+        (!m.done ? '<button class="btn btn-sm btn-primary" data-donemaint="' + m.id +
+          '" type="button">' + esc(t('completeMaint')) + '</button>' : '') + '</div>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+  /* stocktake */
+  var openStock = (state.stocktakes || []).find(function (s) { return s.status === 'open'; });
+  html += '<h2>' + esc(t('stocktake')) + '</h2><div class="card">';
+  if (openStock) {
+    var srep = C.stocktakeReport(state, openStock.id);
+    html += '<p><strong>' + esc(t('stocktakeChecked')) + ' ' + srep.checked + '/' +
+      srep.expected + '</strong> · ' + esc(t('stocktakeMissing')) + ' ' + srep.missing.length +
+      ' · ' + esc(t('stocktakeExtra')) + ' ' + srep.extra.length + ' · ' +
+      esc(t('stocktakeMisplaced')) + ' ' + srep.misplaced.length + '</p>' +
+      (srep.missing.length ? '<p class="item-meta">' + esc(t('stocktakeMissing')) + '：' +
+        srep.missing.slice(0, 20).map(function (a) { return esc(a.code + ' ' + a.name); }).join('、') + '</p>' : '') +
+      (srep.misplaced.length ? '<p class="item-meta">' + esc(t('stocktakeMisplaced')) + '：' +
+        srep.misplaced.map(function (m) {
+          return esc(m.asset.code + ' ' + m.recorded + '→' + m.observed);
+        }).join('、') + '</p>' : '') +
+      (srep.unexpectedCodes.length ? '<p class="item-meta">' + esc(t('unexpectedCode')) + '：' +
+        esc(srep.unexpectedCodes.join('、')) + '</p>' : '') +
+      '<div class="row"><input id="stockCodeInput" placeholder="' + esc(t('enterAssetCode')) +
+      '" style="flex:1;min-width:180px" aria-label="' + esc(t('enterAssetCode')) + '">' +
+      '<input id="stockLocInput" placeholder="' + esc(t('observedLocation')) +
+      '" style="flex:1;min-width:140px" aria-label="' + esc(t('observedLocation')) + '">' +
+      '<button class="btn btn-primary" id="stockMarkBtn" type="button">' + esc(t('stocktakeChecked')) + '</button>' +
+      '<button class="btn btn-accent" id="stockScanBtn" type="button">📷 ' + esc(t('scanAsset')) + '</button>' +
+      '<button class="btn" id="stockPrintBtn" type="button">' + esc(t('printPDF')) + '</button>' +
+      '<button class="btn btn-danger" id="stockFinishBtn" type="button">' + esc(t('finishStocktake')) + '</button></div>';
+  } else {
+    html += '<div class="row"><input id="stockLocFilter" placeholder="' + esc(t('room')) +
+      '" value="' + esc(stocktakeLocation) + '" style="flex:1;min-width:180px" aria-label="' +
+      esc(t('room')) + '"><button class="btn btn-primary btn-big" id="stockStartBtn" type="button">' +
+      esc(t('startStocktake')) + '</button></div>';
+  }
+  html += '</div>';
+  /* audit */
+  var audit = (state.assetAudit || []).slice(-30).reverse();
+  html += '<h2>' + esc(t('auditLog')) + '</h2><div class="card">' +
+    (audit.map(function (x) {
+      return '<div class="list-item"><div>' + esc(x.action) + ' ' + esc(x.code) +
+        '<div class="item-meta">' + esc(x.at.slice(0, 16).replace('T', ' ')) +
+        (x.actor ? ' · ' + esc(x.actor) : '') +
+        (x.detail ? ' · ' + esc(x.detail) : '') + '</div></div></div>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+  return html;
+}
+function openAssetForm(a) {
+  if (!needPerm('assets', 'edit')) return;
+  a = a || { name: '', category: 'other', floor: '', location: '', cabinet: '',
+    custodian: '', quantity: 1, status: 'available', purchaseDate: '',
+    purchasePrice: '', warrantyUntil: '', serial: '', usefulLifeYears: '',
+    salvageValue: '', isConsumable: false, minQty: '', custom: {}, note: '' };
+  var customText = Object.keys(a.custom || {}).map(function (k) {
+    return k + '=' + a.custom[k];
+  }).join('\n');
+  openModal(a.id ? t('edit') + ' · ' + a.code : t('addAsset'),
+    '<div class="form-grid">' +
+    field(t('assetName') + ' *', 'name', a.name, 'required') +
+    selectField(t('assetCategory'), 'category', C.ASSET_CATEGORIES.map(function (c) {
+      return { value: c, label: catLabel(c) };
+    }), a.category) +
+    field(t('floor'), 'floor', a.floor) + field(t('room'), 'location', a.location) +
+    field(t('cabinet'), 'cabinet', a.cabinet) + field(t('custodian'), 'custodian', a.custodian) +
+    field(t('quantity'), 'quantity', a.quantity, 'type="number" min="0"') +
+    selectField(t('assetStatus'), 'status', C.ASSET_STATUSES.map(function (st) {
+      return { value: st, label: assetStatusLabel(st) };
+    }), a.status) +
+    field(t('purchaseDate'), 'purchaseDate', a.purchaseDate, 'type="date"') +
+    field(t('purchasePrice'), 'purchasePrice', a.purchasePrice, 'type="number" min="0" step="0.01"') +
+    field(t('warrantyUntil'), 'warrantyUntil', a.warrantyUntil, 'type="date"') +
+    field(t('serialNo'), 'serial', a.serial) +
+    field(t('usefulLife'), 'usefulLifeYears', a.usefulLifeYears, 'type="number" min="0" step="0.5"') +
+    field(t('salvageValue'), 'salvageValue', a.salvageValue, 'type="number" min="0" step="0.01"') +
+    field(t('minQty'), 'minQty', a.minQty, 'type="number" min="0"') + '</div>' +
+    checkField(t('isConsumable'), 'isConsumable', a.isConsumable) +
+    areaField(t('customFields'), 'custom', customText) +
+    areaField(t('note'), 'note', a.note),
+    function (d) {
+      if (!d.name) { toast(t('required')); return false; }
+      var custom = {};
+      String(d.custom || '').split('\n').forEach(function (line) {
+        var i = line.indexOf('=');
+        if (i > 0) custom[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      });
+      var data = { name: d.name, category: d.category, floor: d.floor,
+        location: d.location, cabinet: d.cabinet, custodian: d.custodian,
+        quantity: Math.max(0, Math.floor(C.num(d.quantity)) || 0),
+        status: d.status, purchaseDate: d.purchaseDate,
+        purchasePrice: C.round2(C.num(d.purchasePrice)),
+        warrantyUntil: d.warrantyUntil, serial: d.serial,
+        usefulLifeYears: C.num(d.usefulLifeYears),
+        salvageValue: C.round2(C.num(d.salvageValue)),
+        isConsumable: d.isConsumable, minQty: Math.max(0, Math.floor(C.num(d.minQty))),
+        custom: custom, note: d.note };
+      if (a.id) {
+        Object.assign(a, data);
+        C.logAsset(state, actor(), 'update', a, a.name);
+      } else {
+        data.id = C.uid('asset'); data.code = C.nextAssetCode(state);
+        data.createdAt = new Date().toISOString();
+        state.assets.push(data);
+        C.logAsset(state, actor(), 'create', data, data.name);
+      }
+      save(); render(); toast(t('saved'));
+    });
+}
+function openBorrowForm(a, kit) {
+  var evOpts = [{ value: '', label: '—' }].concat(sortedEvents()
+    .filter(function (e) { return e.date >= C.todayStr(); })
+    .map(function (e) { return { value: e.id, label: e.date + ' ' + e.title }; }));
+  openModal(t('borrow') + ' · ' + (kit ? kit.name : a.name),
+    field(t('borrower') + ' *', 'borrower', actor(), 'required') +
+    selectField(t('relatedEvent'), 'eventId', evOpts, '') +
+    field(t('dueDate'), 'dueDate', C.addDays(C.todayStr(), 7), 'type="date"') +
+    (kit ? '' : field(t('quantity'), 'qty', 1, 'type="number" min="1"')) +
+    field(t('note'), 'note', ''),
+    function (d) {
+      var ev = d.eventId ? eventById(d.eventId) : null;
+      var opts = { borrower: d.borrower, eventId: d.eventId,
+        eventTitle: ev ? ev.title : '', dueDate: d.dueDate,
+        qty: C.num(d.qty) || 1, note: d.note, actor: actor() };
+      var res = kit ? C.borrowKit(state, kit.id, opts)
+        : C.borrowAsset(state, a.id, opts);
+      if (!res.ok) {
+        toast(res.error === 'kit-incomplete' ? t('kitIncomplete') : t('notAvailable'));
+        return false;
+      }
+      save(); render(); toast(t('borrow') + ' ✓');
+    });
+}
+function openMaintenanceForm(a) {
+  openModal(t('maintenance') + ' · ' + a.name,
+    field(t('date'), 'date', C.todayStr(), 'type="date"') +
+    field(t('maintIssue') + ' *', 'issue', '', 'required') +
+    field(t('maintVendor'), 'vendor', '') +
+    field(t('maintCost'), 'cost', '', 'type="number" min="0" step="0.01"') +
+    checkField(t('maintDone'), 'done', false) + field(t('note'), 'note', ''),
+    function (d) {
+      var res = C.addMaintenance(state, a.id, { date: d.date, issue: d.issue,
+        vendor: d.vendor, cost: d.cost, done: d.done, note: d.note, actor: actor() });
+      if (!res.ok) { toast(t('error')); return false; }
+      save(); render(); toast(t('saved'));
+    });
+}
+function openReservationForm(a) {
+  var evOpts = [{ value: '', label: '—' }].concat(sortedEvents()
+    .filter(function (e) { return e.date >= C.todayStr(); })
+    .map(function (e) { return { value: e.id, label: e.date + ' ' + e.title }; }));
+  openModal(t('addReservation') + ' · ' + a.name,
+    selectField(t('relatedEvent'), 'eventId', evOpts, '') +
+    field(t('reserveFor'), 'title', '') +
+    '<div class="form-grid">' + field(t('date'), 'date', C.todayStr(), 'type="date"') +
+    field(t('startTime'), 'time', '09:00', 'type="time"') +
+    field(t('endTime'), 'endTime', '11:00', 'type="time"') +
+    field(t('quantity'), 'qty', 1, 'type="number" min="1"') + '</div>' +
+    field(t('borrower'), 'requestedBy', actor()),
+    function (d) {
+      var ev = d.eventId ? eventById(d.eventId) : null;
+      var res = C.addReservation(state, { assetId: a.id, eventId: d.eventId,
+        title: d.title || (ev ? ev.title : ''), date: d.date, time: d.time,
+        endTime: d.endTime, qty: C.num(d.qty) || 1,
+        requestedBy: d.requestedBy, actor: actor() });
+      if (!res.ok) { toast(t('conflictFound')); return false; }
+      save(); render(); toast(t('saved'));
+    });
+}
+function openKitForm() {
+  var checks = (state.assets || []).filter(function (a) { return a.status !== 'retired'; })
+    .map(function (a) {
+      return checkField(a.code + ' ' + a.name, 'kit_' + a.id, false);
+    }).join('');
+  openModal(t('addKit'),
+    field(t('kitName') + ' *', 'name', '', 'required') +
+    '<p class="item-meta">' + esc(t('kitAssets')) + '</p>' + checks,
+    function (d) {
+      var ids = (state.assets || []).filter(function (a) { return d['kit_' + a.id]; })
+        .map(function (a) { return a.id; });
+      if (!d.name || !ids.length) { toast(t('required')); return false; }
+      state.assetKits.push({ id: C.uid('kit'), name: d.name, assetIds: ids, note: '' });
+      C.logAsset(state, actor(), 'kit-create', null, d.name);
+      save(); render(); toast(t('saved'));
+    });
+}
+/* ---------- claims ---------- */
+function claimRowHtml(c) {
+  var hideAmt = !isAdv() && actor() && c.claimant !== actor();
+  var settle = C.advanceSettlement(c);
+  var canApprove = can('claims', 'approve');
+  var btns = '';
+  function btn(action, label, cls) {
+    return '<button class="btn btn-sm ' + (cls || '') + '" data-claimaction="' +
+      c.id + ':' + action + '" type="button">' + esc(label) + '</button>';
+  }
+  if (['draft', 'returned'].indexOf(c.status) >= 0) {
+    btns += btn('submit', t('submitClaim'), 'btn-primary');
+    btns += '<button class="btn btn-sm" data-claimedit="' + c.id + '" type="button">' + esc(t('edit')) + '</button>';
+  }
+  if (canApprove && c.status === 'submitted') btns += btn('leaderApprove', t('leaderApprove'), 'btn-primary');
+  if (canApprove && c.status === 'leaderApproved') btns += btn('financeCheck', t('financeCheck'), 'btn-primary');
+  if (canApprove && c.status === 'financeChecked' && !c.approvedBy) btns += btn('approve', t('approveClaim'), 'btn-primary');
+  if (canApprove && c.status === 'financeChecked' && c.approvedBy) btns += btn('secondApprove', t('secondApprove'), 'btn-primary');
+  if (canApprove && c.status === 'approved') btns += btn('pay', t('payClaim'), 'btn-accent');
+  if (canApprove && c.status === 'paid') btns += btn('complete', t('completeClaim'), 'btn-primary');
+  if (canApprove && ['submitted', 'leaderApproved', 'financeChecked'].indexOf(c.status) >= 0) {
+    btns += btn('returnForInfo', t('returnForInfo'));
+    btns += btn('reject', t('rejectClaim'), 'btn-danger');
+  }
+  btns += '<button class="btn btn-sm" data-claimprint="' + c.id + '" type="button">' + esc(t('printClaim')) + '</button>';
+  btns += '<button class="btn btn-sm" data-claimaudit="' + c.id + '" type="button">' + esc(t('claimAudit')) + '</button>';
+  return '<div class="list-item"><div>' +
+    (c.receiptPhoto ? '<img src="' + c.receiptPhoto + '" alt="" class="receipt-thumb"> ' : '') +
+    '<span class="item-title">' + esc(c.claimNo || '') + ' ' + esc(c.claimant) + '</span> ' +
+    '<span class="badge">' + esc(claimCatLabel(c.category)) + '</span> ' +
+    '<span class="badge' + (c.status === 'completed' ? ' badge-ok' :
+      c.status === 'rejected' ? ' badge-warn' : '') + '">' + esc(claimStatusLabel(c.status)) + '</span>' +
+    '<div class="item-meta">' + esc(c.date) + ' · ' +
+    (hideAmt ? esc(t('amountsHidden')) : esc(C.fmtMoney(c.amount, state.org.currency))) +
+    (c.purpose ? ' · ' + esc(c.purpose) : '') +
+    (c.eventTitle ? ' · ' + esc(c.eventTitle) : '') +
+    (c.receiptNo ? ' · ' + esc(t('receiptNo')) + ' ' + esc(c.receiptNo) : '') +
+    (settle.advance ? ' · ' + esc(t('advanceAmount')) + ' ' +
+      esc(C.fmtMoney(settle.advance, state.org.currency)) + ' · ' + esc(t('settlement')) + ' ' +
+      esc(t(settle.direction === 'top-up' ? 'settleTopUp' :
+        settle.direction === 'refund' ? 'settleRefund' : 'settleDone')) + ' ' +
+      esc(C.fmtMoney(Math.abs(settle.diff), state.org.currency)) : '') +
+    (c.decisionReason ? '<br>' + esc(t('decisionReason')) + '：' + esc(c.decisionReason) : '') +
+    '</div></div><div class="row">' + btns + '</div></div>';
+}
+function viewClaims() {
+  var html = '<h1>' + esc(t('claimsTitle')) + '</h1><p class="lead">' + esc(t('claimLead')) + '</p>';
+  if (!can('claims', 'view')) return html + '<div class="card"><p>' + esc(t('noPermission')) + '</p></div>';
+  var sum = C.claimsSummary(state, { from: '0000-01-01', to: '9999-12-31' });
+  if (!isAdv()) {
+    html += '<div class="notice-box">' + esc(t('generalClaimHint')) + '</div>' +
+      '<div class="row" style="margin-bottom:1.1rem"><button class="btn btn-primary btn-big" id="addClaimBtn" type="button">＋ ' +
+      esc(t('addClaim')) + '</button></div>';
+  } else {
+    html += '<div class="grid grid-3">' +
+      statCard(t('pendingApproval'), sum.pendingApproval, 'claims') +
+      statCard(t('pendingPayment'), sum.pendingPayment, 'claims') +
+      statCard(t('mClaimPaidAmt'), C.fmtMoney(sum.paidAmt, state.org.currency), 'claims') + '</div>' +
+      '<div class="card"><div class="row">' +
+      '<select id="claimStatusSel" aria-label="' + esc(t('status')) + '"><option value="">' +
+      esc(t('allStatuses')) + '</option>' +
+      ['draft', 'submitted', 'leaderApproved', 'financeChecked', 'approved', 'paid',
+        'completed', 'returned', 'rejected'].map(function (st) {
+        return '<option value="' + st + '"' + (st === claimStatusFilter ? ' selected' : '') +
+          '>' + esc(claimStatusLabel(st)) + '</option>';
+      }).join('') + '</select>' +
+      '<button class="btn btn-primary" id="addClaimBtn" type="button">＋ ' + esc(t('addClaim')) + '</button>' +
+      '<button class="btn" id="claimAccountingBtn" type="button">' + esc(t('accountingCSV')) + '</button>' +
+      '<button class="btn" id="claimPayListBtn" type="button">' + esc(t('printPayList')) + '</button>' +
+      '<button class="btn" id="claimSettingsBtn" type="button">' + esc(t('settingsTitle')) + '</button>' +
+      '</div><p class="item-meta">' + esc(t('ocrNote')) + '</p></div>';
+  }
+  var list = (state.claims || []).filter(function (c) {
+    return !claimStatusFilter || c.status === claimStatusFilter;
+  }).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+  html += '<div class="card">' + (list.map(claimRowHtml).join('') ||
+    '<p>' + esc(t('noData')) + '</p>') + '</div>';
+  return html;
+}
+function compressPhoto(file, cb) {
+  var img = new Image();
+  var url = URL.createObjectURL(file);
+  img.onload = function () {
+    var max = 800;
+    var scale = Math.min(1, max / Math.max(img.width, img.height));
+    var canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(url);
+    cb(canvas.toDataURL('image/jpeg', 0.7));
+  };
+  img.onerror = function () { URL.revokeObjectURL(url); cb(''); };
+  img.src = url;
+}
+function openClaimForm(c) {
+  if (!needPerm('claims', 'edit')) return;
+  c = c || { claimant: actor(), date: C.todayStr(), category: 'supplies',
+    amount: '', purpose: '', eventId: '', assetId: '', receiptNo: '',
+    payMethod: 'self', advanceAmount: '', receiptPhoto: '' };
+  var evOpts = [{ value: '', label: '—' }].concat(sortedEvents().map(function (e) {
+    return { value: e.id, label: e.date + ' ' + e.title };
+  }));
+  var assetOpts = [{ value: '', label: '—' }].concat((state.assets || []).map(function (a) {
+    return { value: a.id, label: a.code + ' ' + a.name };
+  }));
+  var cats = C.CLAIM_CATEGORIES.concat(state.settings.claimCategories || []);
+  var photoData = c.receiptPhoto || '';
+  var form = openModal(c.id ? t('edit') + ' · ' + (c.claimNo || '') : t('addClaim'),
+    '<div class="form-grid">' +
+    field(t('claimant') + ' *', 'claimant', c.claimant, 'required') +
+    field(t('date'), 'date', c.date, 'type="date"') +
+    selectField(t('claimCategory'), 'category', cats.map(function (cat) {
+      return { value: cat, label: claimCatLabel(cat) };
+    }), c.category) +
+    field(t('customCategory'), 'customCategory', '') +
+    field(t('claimAmount') + ' *', 'amount', c.amount, 'type="number" min="0" step="0.01" required') +
+    selectField(t('relatedEvent'), 'eventId', evOpts, c.eventId) +
+    selectField(t('relatedAsset'), 'assetId', assetOpts, c.assetId) +
+    field(t('receiptNo'), 'receiptNo', c.receiptNo) +
+    selectField(t('payMethodClaim'), 'payMethod', [
+      { value: 'self', label: t('paySelf') },
+      { value: 'orgCard', label: t('payOrgCard') },
+      { value: 'advance', label: t('payAdvance') }], c.payMethod || 'self') +
+    field(t('advanceAmount'), 'advanceAmount', c.advanceAmount, 'type="number" min="0" step="0.01"') +
+    '</div>' + areaField(t('purpose'), 'purpose', c.purpose) +
+    '<label class="field"><span>' + esc(t('receiptPhoto')) + '</span>' +
+    '<input type="file" id="claimPhotoFile" accept="image/*" capture="environment"></label>' +
+    '<div id="claimPhotoPreview">' + (photoData
+      ? '<img src="' + photoData + '" alt="" class="receipt-thumb">' : '') + '</div>' +
+    '<p class="item-meta">' + esc(t('photoNote')) + '</p>' +
+    '<label class="check-field"><input type="checkbox" name="submitNow"> ' +
+    esc(t('submitClaim')) + '</label>',
+    function (d) {
+      if (!d.claimant || !(C.num(d.amount) > 0)) { toast(t('required')); return false; }
+      var category = d.customCategory ? d.customCategory : d.category;
+      if (d.customCategory &&
+          (state.settings.claimCategories || []).indexOf(d.customCategory) < 0) {
+        if (!state.settings.claimCategories) state.settings.claimCategories = [];
+        state.settings.claimCategories.push(d.customCategory);
+      }
+      var ev = d.eventId ? eventById(d.eventId) : null;
+      var data = { claimant: d.claimant,
+        claimantUserId: curUser() && d.claimant === curUser().name ? curUser().id : '',
+        date: d.date, category: category, amount: C.round2(C.num(d.amount)),
+        purpose: d.purpose, eventId: d.eventId, eventTitle: ev ? ev.title : '',
+        assetId: d.assetId, receiptNo: d.receiptNo, payMethod: d.payMethod,
+        advanceAmount: C.round2(C.num(d.advanceAmount)), receiptPhoto: photoData };
+      var warnings = [];
+      var dup = C.duplicateClaimWarnings(state,
+        Object.assign({ id: c.id || '' }, data));
+      if (dup.length) warnings.push(t('duplicateWarn'));
+      var budget = C.budgetStatus(state, category, d.eventId, c.id ? 0 : data.amount);
+      if (budget.hasBudget && budget.over)
+        warnings.push(t('budgetWarn') + ' ' + budget.pct + '% (' +
+          C.fmtMoney(budget.used, state.org.currency) + '/' +
+          C.fmtMoney(budget.limit, state.org.currency) + ')');
+      if (!data.receiptNo && !data.receiptPhoto) warnings.push(t('noReceiptWarn'));
+      function saveClaim() {
+        var claim;
+        if (c.id) { Object.assign(c, data); claim = c; }
+        else {
+          claim = Object.assign({ id: C.uid('claim'),
+            claimNo: C.nextClaimNo(state), status: 'draft', audit: [],
+            createdAt: new Date().toISOString() }, data);
+          state.claims.push(claim);
+          C.logClaim(claim, actor() || data.claimant, 'create', '');
+        }
+        if (d.submitNow) {
+          var res = C.transitionClaim(state, claim.id, 'submit',
+            { actor: actor() || data.claimant });
+          if (!res.ok) { toast(t('error')); }
+        }
+        save(); render(); toast(t('saved'));
+      }
+      if (warnings.length) {
+        confirmAction(warnings.join('\n'), saveClaim, t('confirmExport'));
+      } else saveClaim();
+    });
+  var pf = $('#claimPhotoFile', form);
+  if (pf) pf.onchange = function () {
+    if (!pf.files[0]) return;
+    compressPhoto(pf.files[0], function (dataUrl) {
+      photoData = dataUrl;
+      var prev = $('#claimPhotoPreview', form);
+      if (prev) prev.innerHTML = dataUrl
+        ? '<img src="' + dataUrl + '" alt="" class="receipt-thumb">' : '';
+    });
+  };
+}
+function openClaimSettings() {
+  var budgets = state.settings.budgets || {};
+  var budgetText = Object.keys(budgets).map(function (k) {
+    return k.replace(/^cat:/, '') + '=' + budgets[k];
+  }).join('\n');
+  openModal(t('claimsTitle') + ' · ' + t('settingsTitle'),
+    field(t('dualThreshold'), 'dualApprovalThreshold',
+      state.settings.dualApprovalThreshold || 500, 'type="number" min="0"') +
+    areaField(t('budgetSettings'), 'budgets', budgetText),
+    function (d) {
+      state.settings.dualApprovalThreshold = Math.max(0, C.num(d.dualApprovalThreshold));
+      var out = {};
+      String(d.budgets || '').split('\n').forEach(function (line) {
+        var i = line.lastIndexOf('=');
+        if (i <= 0) return;
+        var k = line.slice(0, i).trim(), v = C.num(line.slice(i + 1));
+        if (k && v > 0) out[k.indexOf('event:') === 0 ? k : 'cat:' + k] = v;
+      });
+      state.settings.budgets = out;
+      save(); render(); toast(t('saved'));
+    });
+}
+function printClaim(c) {
+  var settle = C.advanceSettlement(c);
+  printHtml(t('printClaim') + ' ' + (c.claimNo || ''),
+    '<table><tbody>' +
+    [[t('claimant'), c.claimant], [t('date'), c.date],
+     [t('claimCategory'), claimCatLabel(c.category)],
+     [t('claimAmount'), C.fmtMoney(c.amount, state.org.currency)],
+     [t('purpose'), c.purpose || ''], [t('relatedEvent'), c.eventTitle || ''],
+     [t('receiptNo'), c.receiptNo || ''], [t('status'), claimStatusLabel(c.status)],
+     [t('advanceAmount'), C.fmtMoney(settle.advance, state.org.currency)],
+     [t('settlement'), C.fmtMoney(settle.diff, state.org.currency)],
+     [t('paidDate'), c.paidDate || ''], [t('paidBy'), c.paidBy || '']
+    ].map(function (r) {
+      return '<tr><th>' + esc(r[0]) + '</th><td>' + esc(r[1]) + '</td></tr>';
+    }).join('') + '</tbody></table>' +
+    (c.receiptPhoto ? '<p><img src="' + c.receiptPhoto + '" style="max-width:320px"></p>' : '') +
+    '<p>' + esc(t('claimLead')) + '</p>');
+}
+/* ---------- users & permissions UI ---------- */
+function usersHtml() {
+  var u = curUser();
+  var html = '<div class="card"><h2 style="margin-top:0">' + esc(t('usersTitle')) + '</h2>' +
+    '<p class="item-meta">' + esc(t('usersLead')) + '<br>' + esc(t('pinExportNote')) + '</p>' +
+    '<p>' + esc(t('currentUser')) + '：<strong>' +
+    esc(u ? u.name + '（' + roleLabel(u.role) + '）' : t('singleUserMode')) + '</strong></p>';
+  html += ((state.users || []).map(function (x) {
+    return '<div class="list-item"><div><span class="item-title">' + esc(x.name) + '</span> ' +
+      '<span class="badge">' + esc(roleLabel(x.role)) + '</span>' +
+      (x.disabled ? ' <span class="badge badge-warn">' + esc(t('userDisabled')) + '</span>' : '') +
+      '<div class="item-meta">' + (x.lastLoginAt
+        ? esc(x.lastLoginAt.slice(0, 16).replace('T', ' ')) : '') + '</div></div>' +
+      '<div class="row"><button class="btn btn-sm btn-primary" data-switchuser="' + x.id +
+      '" type="button">' + esc(t('switchUser')) + '</button>' +
+      '<button class="btn btn-sm" data-permuser="' + x.id + '" type="button">' + esc(t('permMatrix')) + '</button>' +
+      '<button class="btn btn-sm" data-resetpin="' + x.id + '" type="button">' + esc(t('resetPin')) + '</button>' +
+      '<button class="btn btn-sm" data-toggleuser="' + x.id + '" type="button">' +
+      esc(x.disabled ? t('enableUser') : t('disableUser')) + '</button></div></div>';
+  }).join('') || '<p>' + esc(t('singleUserMode')) + '</p>');
+  html += '<div class="row" style="margin-top:1rem"><button class="btn btn-primary" id="addUserBtn" type="button">＋ ' +
+    esc(t('addUser')) + '</button></div>';
+  var audit = (state.loginAudit || []).slice(-15).reverse();
+  if (audit.length) {
+    html += '<h3>' + esc(t('loginAudit')) + '</h3>' + audit.map(function (x) {
+      return '<div class="item-meta">' + esc(x.at.slice(0, 16).replace('T', ' ')) +
+        ' · ' + esc(x.name) + ' · ' + esc(x.action) + '</div>';
+    }).join('');
+  }
+  return html + '</div>';
+}
+function adminGate(fn) {
+  var admins = (state.users || []).filter(function (x) {
+    return x.role === 'admin' && !x.disabled && x.pinHash;
+  });
+  var u = curUser();
+  if (!admins.length || (u && u.role === 'admin')) { fn(); return; }
+  openModal(t('adminPinRequired'),
+    field('PIN', 'adminPin', '', 'type="password" inputmode="numeric"'),
+    function (d) {
+      var ok = admins.some(function (x) { return C.verifyUserPin(x, d.adminPin); });
+      if (!ok) { toast(t('pinWrong')); return false; }
+      fn();
+    });
+}
+function openUserForm() {
+  openModal(t('addUser'),
+    field(t('userName') + ' *', 'name', '', 'required') +
+    selectField(t('role'), 'role', Object.keys(C.ROLE_TEMPLATES).map(function (r) {
+      return { value: r, label: roleLabel(r) };
+    }), 'secretary') +
+    field(t('userPin'), 'pin', '', 'type="password" inputmode="numeric" maxlength="8"'),
+    function (d) {
+      if (!d.name) { toast(t('required')); return false; }
+      if (d.pin && !/^\d{4,8}$/.test(d.pin)) { toast(t('required')); return false; }
+      state.users.push(C.makeUser(d.name, d.role, d.pin));
+      save(); render(); toast(t('saved'));
+    });
+}
+function switchToUser(x) {
+  function doSwitch() {
+    sessionStorage.setItem('gathersteward-current-user', x.id);
+    state.settings.currentUserId = x.id;
+    x.lastLoginAt = new Date().toISOString();
+    C.logLogin(state, x, 'login');
+    unlocked = true;
+    save(); render(); toast(t('currentUser') + '：' + x.name);
+  }
+  if (x.pinHash) {
+    openModal(t('enterUserPin') + ' · ' + x.name,
+      field('PIN', 'pin', '', 'type="password" inputmode="numeric" maxlength="8"'),
+      function (d) {
+        if (!C.verifyUserPin(x, d.pin)) { toast(t('pinWrong')); return false; }
+        doSwitch();
+      });
+  } else doSwitch();
+}
+function openPermMatrix(x) {
+  var perms = x.permissions || C.rolePermissions(x.role);
+  var modLabels = { events: 'navEvents', checkin: 'navCheckin', members: 'navMembers',
+    donations: 'navDonations', claims: 'modClaims', assets: 'modAssets',
+    notices: 'navNotices', reports: 'navReports', settings: 'navSettings',
+    backup: 'modBackup' };
+  var body = '<div class="table-wrap"><table><thead><tr><th></th>' +
+    C.PERM_ACTIONS.map(function (a) {
+      return '<th>' + esc(t('perm' + a.charAt(0).toUpperCase() + a.slice(1))) + '</th>';
+    }).join('') + '</tr></thead><tbody>' +
+    C.PERM_MODULES.map(function (m) {
+      return '<tr><td>' + esc(t(modLabels[m])) + '</td>' + C.PERM_ACTIONS.map(function (a) {
+        return '<td><input type="checkbox" name="perm_' + m + '_' + a + '"' +
+          (perms[m] && perms[m][a] ? ' checked' : '') +
+          ' aria-label="' + esc(m + ' ' + a) + '"></td>';
+      }).join('') + '</tr>';
+    }).join('') + '</tbody></table></div>';
+  openModal(t('permMatrix') + ' · ' + x.name, body, function (d) {
+    var out = {};
+    C.PERM_MODULES.forEach(function (m) {
+      out[m] = {};
+      C.PERM_ACTIONS.forEach(function (a) { out[m][a] = !!d['perm_' + m + '_' + a]; });
+    });
+    x.permissions = out;
+    save(); render(); toast(t('saved'));
+  });
+}
+/* ---------- cloud backup (Drive / OneDrive / share / folder / encrypted) ---------- */
+function cloudConfig() {
+  try { return JSON.parse(localStorage.getItem(LS_CLOUD) || '{}'); }
+  catch (e) { return {}; }
+}
+function saveCloudConfig(cfg) {
+  try { localStorage.setItem(LS_CLOUD, JSON.stringify(cfg)); } catch (e) { /* ignore */ }
+}
+function backupPayload(includePhotos) {
+  return JSON.stringify(C.exportData(state, { includePhotos: includePhotos }), null, 2);
+}
+function recordAndSave(entry) {
+  C.recordBackup(state, entry);
+  save();
+}
+function shareBackupFile(name, content, type) {
+  var file = new File([content], name, { type: type || 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    return navigator.share({ files: [file], title: name }).then(function () {
+      recordAndSave({ destination: 'share', fileName: name, bytes: content.length });
+      render(); toast(t('saved'));
+    }).catch(function () { /* user cancelled */ });
+  }
+  download(name, content, type || 'application/json');
+  recordAndSave({ destination: 'download', fileName: name, bytes: content.length });
+  render(); toast(t('saved'));
+  return Promise.resolve();
+}
+function b64encode(buf) {
+  var bytes = new Uint8Array(buf), s = '';
+  bytes.forEach(function (b) { s += String.fromCharCode(b); });
+  return btoa(s);
+}
+function b64decode(str) {
+  var s = atob(str), bytes = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  return bytes.buffer;
+}
+function deriveKey(password, salt) {
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(password),
+    'PBKDF2', false, ['deriveKey']).then(function (base) {
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: salt, iterations: 150000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  });
+}
+function encryptBackup(plain, password) {
+  var salt = crypto.getRandomValues(new Uint8Array(16));
+  var iv = crypto.getRandomValues(new Uint8Array(12));
+  return deriveKey(password, salt).then(function (key) {
+    return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key,
+      new TextEncoder().encode(plain));
+  }).then(function (cipher) {
+    return JSON.stringify({ app: 'GatherSteward', encrypted: true,
+      version: C.VERSION, kdf: 'PBKDF2-SHA256-150k', cipher: 'AES-GCM-256',
+      salt: b64encode(salt.buffer), iv: b64encode(iv.buffer),
+      data: b64encode(cipher) });
+  });
+}
+function decryptBackup(text, password) {
+  var obj = JSON.parse(text);
+  if (!obj.encrypted) return Promise.resolve(text);
+  return deriveKey(password, new Uint8Array(b64decode(obj.salt))).then(function (key) {
+    return crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(b64decode(obj.iv)) }, key,
+      b64decode(obj.data));
+  }).then(function (plain) { return new TextDecoder().decode(plain); });
+}
+function restoreFromText(text, strategy) {
+  var v = C.validateImport(JSON.parse(text));
+  if (!v.ok) { toast(t('error') + '：' + v.error); return false; }
+  snapshot();
+  var preName = C.backupFileName(C.todayStr(), false);
+  download('pre-restore-' + preName, backupPayload(true), 'application/json');
+  var keepLang = lang(), keepMode = mode(), keepPin = state.settings.pinHash;
+  if (strategy === 'replace') state = v.state;
+  else state = C.mergeImport(state, v.state, 'merge-keep-current');
+  state.settings.lang = keepLang; state.settings.mode = keepMode;
+  state.settings.pinHash = keepPin;
+  recordAndSave({ destination: 'restore', fileName: preName, bytes: text.length });
+  render(); toast(t('saved'), true);
+  return true;
+}
+function askRestoreStrategy(text) {
+  openModal(t('conflictChoice'),
+    '<p class="item-meta">' + esc(t('restoreConfirm')) + '</p>' +
+    selectField(t('importStrategy'), 'strategy', [
+      { value: 'merge', label: t('mergeCloud') },
+      { value: 'replace', label: t('restoreCloud') },
+      { value: 'keep', label: t('keepLocal') }], 'merge'),
+    function (d) {
+      if (d.strategy === 'keep') { toast(t('saved')); return; }
+      restoreFromText(text, d.strategy);
+    });
+}
+function loadScript(src) {
+  return new Promise(function (resolve, reject) {
+    var s = document.createElement('script');
+    s.src = src; s.onload = resolve; s.onerror = reject;
+    document.head.appendChild(s);
+  });
+}
+function googleToken() {
+  var cfg = cloudConfig();
+  if (!cfg.googleClientId) return Promise.reject(new Error('no-client-id'));
+  if (cloudTokens.google) return Promise.resolve(cloudTokens.google);
+  return loadScript('https://accounts.google.com/gsi/client').then(function () {
+    return new Promise(function (resolve, reject) {
+      var client = google.accounts.oauth2.initTokenClient({
+        client_id: cfg.googleClientId,
+        scope: 'https://www.googleapis.com/auth/drive.file',
+        callback: function (resp) {
+          if (resp.access_token) {
+            cloudTokens.google = resp.access_token;
+            resolve(resp.access_token);
+          } else reject(new Error('oauth-failed'));
+        }
+      });
+      client.requestAccessToken();
+    });
+  });
+}
+function googleUpload(name, content) {
+  return googleToken().then(function (token) {
+    var boundary = 'gs' + Date.now();
+    var body = '--' + boundary + '\r\nContent-Type: application/json\r\n\r\n' +
+      JSON.stringify({ name: name }) + '\r\n--' + boundary +
+      '\r\nContent-Type: application/json\r\n\r\n' + content +
+      '\r\n--' + boundary + '--';
+    return fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token,
+        'Content-Type': 'multipart/related; boundary=' + boundary },
+      body: body
+    });
+  }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    recordAndSave({ destination: 'google-drive', fileName: name, bytes: content.length });
+    render(); toast(t('saved'));
+  }).catch(function (e) {
+    recordAndSave({ destination: 'google-drive', fileName: name,
+      bytes: content.length, ok: false, detail: String(e.message || e) });
+    toast(t('error') + '：' + (e.message || e));
+  });
+}
+function googleDownloadLatest() {
+  return googleToken().then(function (token) {
+    var q = encodeURIComponent("name contains 'gathersteward-backup' and trashed=false");
+    return fetch('https://www.googleapis.com/drive/v3/files?q=' + q +
+      '&orderBy=modifiedTime desc&pageSize=1&fields=files(id,name,modifiedTime)',
+      { headers: { Authorization: 'Bearer ' + token } })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.files || !j.files.length) throw new Error('no-backup-found');
+        return fetch('https://www.googleapis.com/drive/v3/files/' + j.files[0].id +
+          '?alt=media', { headers: { Authorization: 'Bearer ' + token } })
+          .then(function (r) { return r.text(); });
+      });
+  }).then(function (text) { askRestoreStrategy(text); })
+    .catch(function (e) { toast(t('error') + '：' + (e.message || e)); });
+}
+var msalApp = null;
+function microsoftToken() {
+  var cfg = cloudConfig();
+  if (!cfg.microsoftClientId) return Promise.reject(new Error('no-client-id'));
+  if (cloudTokens.microsoft) return Promise.resolve(cloudTokens.microsoft);
+  return loadScript('https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js')
+    .then(function () {
+      msalApp = new msal.PublicClientApplication({
+        auth: { clientId: cfg.microsoftClientId,
+          redirectUri: location.origin + location.pathname }
+      });
+      return msalApp.initialize ? msalApp.initialize() : null;
+    }).then(function () {
+      return msalApp.loginPopup({ scopes: ['Files.ReadWrite.AppFolder'] });
+    }).then(function (resp) {
+      cloudTokens.microsoft = resp.accessToken;
+      return resp.accessToken;
+    });
+}
+function microsoftUpload(name, content) {
+  return microsoftToken().then(function (token) {
+    return fetch('https://graph.microsoft.com/v1.0/me/drive/special/approot:/' +
+      encodeURIComponent(name) + ':/content', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json' },
+      body: content
+    });
+  }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    recordAndSave({ destination: 'onedrive', fileName: name, bytes: content.length });
+    render(); toast(t('saved'));
+  }).catch(function (e) {
+    recordAndSave({ destination: 'onedrive', fileName: name,
+      bytes: content.length, ok: false, detail: String(e.message || e) });
+    toast(t('error') + '：' + (e.message || e));
+  });
+}
+function microsoftDownloadLatest() {
+  return microsoftToken().then(function (token) {
+    return fetch('https://graph.microsoft.com/v1.0/me/drive/special/approot/children?' +
+      '$orderby=lastModifiedDateTime desc&$top=20',
+      { headers: { Authorization: 'Bearer ' + token } })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var f = (j.value || []).find(function (x) {
+          return x.name.indexOf('gathersteward-backup') === 0;
+        });
+        if (!f) throw new Error('no-backup-found');
+        return fetch('https://graph.microsoft.com/v1.0/me/drive/items/' + f.id + '/content',
+          { headers: { Authorization: 'Bearer ' + token } })
+          .then(function (r) { return r.text(); });
+      });
+  }).then(function (text) { askRestoreStrategy(text); })
+    .catch(function (e) { toast(t('error') + '：' + (e.message || e)); });
+}
+function cloudHtml() {
+  var cfg = cloudConfig();
+  var hist = (state.backupHistory || []).slice(-10).reverse();
+  return '<div class="card"><h2 style="margin-top:0">' + esc(t('cloudTitle')) + '</h2>' +
+    '<p class="item-meta">' + esc(t('cloudLead')) + '</p>' +
+    '<div class="row"><button class="btn btn-primary" id="shareBackupBtn" type="button">' +
+    esc(t('shareBackup')) + ' / ' + esc(t('saveToFiles')) + '</button>' +
+    '<button class="btn" id="encryptedBackupBtn" type="button">' + esc(t('encryptedBackup')) + '</button>' +
+    '<label class="btn" style="display:inline-flex;align-items:center">' + esc(t('backupImport')) +
+    '<input type="file" id="importEncryptedFile" accept=".json,.gsbak,application/json" hidden></label>' +
+    (window.showDirectoryPicker
+      ? '<button class="btn" id="pickFolderBtn" type="button">' + esc(t('pickFolder')) + '</button>' : '') +
+    '</div><p class="item-meta">' + esc(t('fileAccessNote')) + ' ' + esc(t('encryptNote')) + '</p>' +
+    checkField(t('includePhotos'), 'includePhotos', true) +
+    '<div class="form-grid">' +
+    field('Google ' + t('clientId'), 'googleClientId', cfg.googleClientId || '') +
+    field('Microsoft ' + t('clientId'), 'microsoftClientId', cfg.microsoftClientId || '') +
+    '</div><div class="row"><button class="btn" id="saveCloudCfgBtn" type="button">' + esc(t('save')) + '</button>' +
+    '<span class="badge">' + esc(cfg.googleClientId || cfg.microsoftClientId
+      ? t('cloudConnected') + ' (Client ID)' : t('cloudNotConnected')) + '</span></div>' +
+    '<p class="item-meta">' + esc(t('cloudGuideGoogle')) + '<br>' + esc(t('cloudGuideMs')) +
+    '<br>' + esc(t('cloudUnverified')) + '</p>' +
+    '<div class="row">' +
+    '<button class="btn" id="googleUploadBtn" type="button">' + esc(t('connectGoogle')) + ' · ' + esc(t('uploadBackup')) + '</button>' +
+    '<button class="btn" id="googleDownloadBtn" type="button">' + esc(t('downloadBackup')) + ' (Google)</button>' +
+    '<button class="btn" id="msUploadBtn" type="button">' + esc(t('connectMicrosoft')) + ' · ' + esc(t('uploadBackup')) + '</button>' +
+    '<button class="btn" id="msDownloadBtn" type="button">' + esc(t('downloadBackup')) + ' (OneDrive)</button>' +
+    '<button class="btn btn-danger" id="cloudDisconnectBtn" type="button">' + esc(t('disconnect')) + '</button></div>' +
+    checkField(t('autoBackup'), 'cloudAutoBackup', !!state.settings.cloudAutoBackup) +
+    field(t('keepN'), 'backupKeepN', state.settings.backupKeepN || 7, 'type="number" min="1" max="50"') +
+    (hist.length ? '<h3>' + esc(t('backupHistory')) + '</h3>' + hist.map(function (h) {
+      return '<div class="item-meta">' + esc(h.at.slice(0, 16).replace('T', ' ')) + ' · ' +
+        esc(h.destination) + ' · ' + esc(h.fileName) + ' · ' + h.bytes + ' B · ' +
+        (h.ok ? '✓' : '✗ ' + esc(h.detail)) + '</div>';
+    }).join('') : '') + '</div>';
+}
+function mobileHtml() {
+  return '<div class="card"><h2 style="margin-top:0">' + esc(t('installTitle')) + '</h2>' +
+    '<p class="item-meta">' + esc(t('installIOS')) + '<br>' + esc(t('installAndroid')) +
+    '<br>' + esc(t('mobileGuide')) + '<br>' + esc(t('scanLimitNote')) + '</p>' +
+    '<p class="item-meta" id="onlineStatus">' +
+    esc(navigator.onLine ? t('onlineNow') : t('offlineNow')) + '</p>' +
+    (deferredInstall
+      ? '<button class="btn btn-primary" id="installBtn" type="button">' + esc(t('installTitle')) + '</button>'
+      : '') + '</div>';
+}
+
+/* ---------- gentle pop-ups + bell + bottom nav ---------- */
+var LS_POPUP = 'gathersteward-popup-v1';
+var popupQueue = [], popupShowing = null, popupTimer = null;
+function popupState() {
+  try {
+    return JSON.parse(localStorage.getItem(LS_POPUP) || '{}');
+  } catch (e) { return {}; }
+}
+function savePopupState(ps) {
+  try { localStorage.setItem(LS_POPUP, JSON.stringify(ps)); } catch (e) { /* ignore */ }
+}
+var POPUP_TITLES = { 'backup-overdue': 'popupBackupOverdue',
+  'claims-pending': 'popupClaimsPending', 'claim-returned': 'popupClaimReturned',
+  'asset-overdue': 'popupAssetOverdue', 'warranty': 'popupWarranty',
+  'low-stock': 'popupLowStock', 'swap-pending': 'popupSwapPending',
+  'waitlist': 'popupWaitlist', 'pickup-unverified': 'popupPickup',
+  'cloud-backup-failed': 'popupCloudFailed', 'integrity': 'popupIntegrity',
+  'guide-install': 'guideInstall', 'guide-users': 'guideUsers',
+  'guide-cloud': 'guideCloud' };
+function popupTitle(item) {
+  return t(POPUP_TITLES[item.kind] || 'bellTitle') +
+    (item.count ? '（' + item.count + '）' : '') +
+    (item.detail ? '：' + item.detail : '');
+}
+function guidePopups() {
+  var ps = popupState(), done = ps.guidesDone || {}, out = [];
+  var standalone = window.matchMedia &&
+    window.matchMedia('(display-mode: standalone)').matches;
+  if (!done.install && !standalone)
+    out.push({ kind: 'guide-install', refId: 'install', severity: 'normal', view: 'settings' });
+  if (!done.users && !(state.users || []).length)
+    out.push({ kind: 'guide-users', refId: 'users', severity: 'normal', view: 'settings' });
+  var cfg = cloudConfig();
+  if (!done.cloud && !cfg.googleClientId && !cfg.microsoftClientId)
+    out.push({ kind: 'guide-cloud', refId: 'cloud', severity: 'normal', view: 'settings' });
+  return out;
+}
+function checkPopups() {
+  var ps = popupState();
+  ps.seen = ps.seen || {}; ps.snoozed = ps.snoozed || {};
+  ps.dismissedToday = ps.dismissedToday || {};
+  var items = C.collectPopups(state, C.todayStr()).concat(guidePopups());
+  var filtered = C.filterPopups(items, { user: curUser(),
+    settings: state.settings, seen: ps.seen, snoozed: ps.snoozed,
+    dismissedToday: ps.dismissedToday, today: C.todayStr() });
+  var badge = $('#bellBadge');
+  var total = filtered.show.length + filtered.bellOnly.length;
+  if (badge) { badge.textContent = total; badge.hidden = !total; }
+  filtered.show.forEach(function (item) {
+    if (!popupQueue.some(function (q) { return C.popupKey(q) === C.popupKey(item); }) &&
+        (!popupShowing || C.popupKey(popupShowing) !== C.popupKey(item)))
+      popupQueue.push(item);
+  });
+  showNextPopup();
+  return filtered;
+}
+function showNextPopup() {
+  if (popupShowing || !popupQueue.length) return;
+  var item = popupQueue.shift();
+  popupShowing = item;
+  var ps = popupState();
+  ps.seen = ps.seen || {};
+  ps.seen[C.popupKey(item)] = Date.now();
+  savePopupState(ps);
+  var root = $('#popupRoot');
+  if (!root) { popupShowing = null; return; }
+  root.innerHTML = '<div class="popup-card" role="status" aria-live="polite">' +
+    '<div class="popup-title">' + esc(popupTitle(item)) + '</div>' +
+    '<div class="row">' +
+    '<button class="btn btn-sm btn-primary" id="popupOpenBtn" type="button">' + esc(t('popupOpen')) + '</button>' +
+    '<button class="btn btn-sm" id="popupSnoozeBtn" type="button">' + esc(t('popupSnooze')) + '</button>' +
+    '<button class="btn btn-sm" id="popupDismissBtn" type="button">' + esc(t('popupDismissToday')) + '</button>' +
+    '<button class="btn btn-sm" id="popupCloseBtn" type="button" aria-label="' + esc(t('close')) + '">✕</button>' +
+    '</div></div>';
+  function closePopup() {
+    root.innerHTML = '';
+    popupShowing = null;
+    clearTimeout(popupTimer);
+    document.removeEventListener('keydown', escHandler);
+    showNextPopup();
+  }
+  function escHandler(e) { if (e.key === 'Escape') closePopup(); }
+  document.addEventListener('keydown', escHandler);
+  $('#popupCloseBtn').onclick = closePopup;
+  $('#popupOpenBtn').onclick = function () {
+    var ps2 = popupState();
+    if (item.kind.indexOf('guide-') === 0) {
+      ps2.guidesDone = ps2.guidesDone || {};
+      ps2.guidesDone[item.refId] = true; savePopupState(ps2);
+    }
+    closePopup();
+    if (item.view) { view = item.view; render(); }
+  };
+  $('#popupSnoozeBtn').onclick = function () {
+    var ps2 = popupState();
+    ps2.snoozed = ps2.snoozed || {};
+    ps2.snoozed[C.popupKey(item)] = Date.now() + 4 * 3600 * 1000;
+    savePopupState(ps2); closePopup(); checkPopups();
+  };
+  $('#popupDismissBtn').onclick = function () {
+    var ps2 = popupState();
+    ps2.dismissedToday = ps2.dismissedToday || {};
+    ps2.dismissedToday[C.popupKey(item)] = C.todayStr();
+    if (item.kind.indexOf('guide-') === 0) {
+      ps2.guidesDone = ps2.guidesDone || {};
+      ps2.guidesDone[item.refId] = true;
+    }
+    savePopupState(ps2); closePopup(); checkPopups();
+  };
+  var openBtn = $('#popupOpenBtn');
+  if (openBtn && !state.settings.reducedMotion) openBtn.focus();
+  if (item.severity !== 'important') {
+    popupTimer = setTimeout(closePopup, 15000);
+  }
+}
+function openNotificationCenter() {
+  var ps = popupState();
+  var items = C.collectPopups(state, C.todayStr()).concat(guidePopups())
+    .filter(function (item) {
+      return !item.module || can(item.module, 'view');
+    });
+  openModal(t('bellTitle'),
+    items.length ? items.map(function (item, i) {
+      return '<div class="list-item"><div>' + esc(popupTitle(item)) + '</div>' +
+        '<button class="btn btn-sm btn-primary" data-notifopen="' + i +
+        '" type="button">' + esc(t('popupOpen')) + '</button></div>';
+    }).join('') : '<p>' + esc(t('noNotifications')) + '</p>',
+    function () { return true; });
+  var submit = $('#modalForm button[type="submit"]');
+  if (submit) submit.textContent = t('close');
+  $all('[data-notifopen]').forEach(function (b) {
+    b.onclick = function () {
+      var item = items[+b.dataset.notifopen];
+      closeModal();
+      if (item && item.view) { view = item.view; render(); }
+    };
+  });
+}
+function renderBottomNav() {
+  var el = $('#bottomNav');
+  if (!el) return;
+  var items = [
+    { id: 'today', label: t('navToday'), icon: '🏠' },
+    { id: 'events', label: t('navEvents'), icon: '📅' },
+    { id: '__scan', label: t('quickScan'), icon: '📷', center: true },
+    { id: 'assets', label: t('navAssets'), icon: '🧰' },
+    { id: '__more', label: t('navMore'), icon: '☰' }
+  ];
+  el.innerHTML = items.map(function (it) {
+    return '<button type="button" class="bottom-nav-btn' + (it.center ? ' bottom-nav-center' : '') +
+      '" data-bottomnav="' + it.id + '"' +
+      (view === it.id ? ' aria-current="page"' : '') +
+      '><span class="bottom-nav-icon" aria-hidden="true">' + it.icon + '</span>' +
+      '<span>' + esc(it.label) + '</span></button>';
+  }).join('');
+  $all('[data-bottomnav]', el).forEach(function (b) {
+    b.onclick = function () {
+      var id = b.dataset.bottomnav;
+      if (id === '__scan') { startScanGeneric(null, t('scanCenter')); return; }
+      if (id === '__more') { openMoreMenu(); return; }
+      view = id; render();
+    };
+  });
+}
+function openMoreMenu() {
+  var nav = NAV.filter(function (n) { return isAdv() || !n.adv; });
+  openModal(t('navMore'), '<div class="more-grid">' + nav.map(function (n) {
+    return '<button class="btn btn-big" data-moreview="' + n.id + '" type="button">' +
+      esc(t(n.key)) + '</button>';
+  }).join('') + '</div>', function () { return true; });
+  var submit = $('#modalForm button[type="submit"]');
+  if (submit) submit.textContent = t('close');
+  $all('[data-moreview]').forEach(function (b) {
+    b.onclick = function () { closeModal(); view = b.dataset.moreview; render(); };
+  });
+}
+window.addEventListener('online', function () { toast(t('onlineNow')); checkPopups(); });
+window.addEventListener('offline', function () { toast(t('offlineNow')); });
+
+/* ---------- v1.3.0 wiring ---------- */
+function wireV130() {
+  /* assets */
+  var asb = $('#assetScanBtn');
+  if (asb) asb.onclick = function () { startScanGeneric(null, t('scanAsset')); };
+  var acb = $('#assetCodeBtn');
+  if (acb) acb.onclick = function () {
+    var parsed = C.parseScannedCode($('#assetCodeInput').value);
+    var a = C.assetByCode(state, parsed.code);
+    if (a) openAssetDetail(a); else toast(t('assetNotFound'));
+  };
+  var asearch = $('#assetSearch');
+  if (asearch) asearch.oninput = function () {
+    assetQuery = asearch.value;
+    var pos = asearch.selectionStart; render();
+    var again = $('#assetSearch');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  };
+  var acat = $('#assetCatSel');
+  if (acat) acat.onchange = function () { assetCat = acat.value; render(); };
+  var ast = $('#assetStatusSel');
+  if (ast) ast.onchange = function () { assetStatusFilter = ast.value; render(); };
+  var aab = $('#addAssetBtn'); if (aab) aab.onclick = function () { openAssetForm(null); };
+  on('[data-assetselect]', function (el) {
+    selectedAssets[el.dataset.assetselect] = el.checked;
+    var c = $('#assetSelCount');
+    if (c) c.textContent = Object.keys(selectedAssets)
+      .filter(function (k) { return selectedAssets[k]; }).length;
+  });
+  on('[data-assetqr]', function (el) { showAssetQR(C.assetById(state, el.dataset.assetqr)); });
+  on('[data-assetborrow]', function (el) { openBorrowForm(C.assetById(state, el.dataset.assetborrow)); });
+  on('[data-assetreturn]', function (el) {
+    C.activeLoans(state, el.dataset.assetreturn).forEach(function (l) {
+      C.returnAsset(state, l.id, { actor: actor() });
+    });
+    save(); render(); toast(t('returnAsset') + ' ✓', true);
+  });
+  on('[data-assetmaint]', function (el) { openMaintenanceForm(C.assetById(state, el.dataset.assetmaint)); });
+  on('[data-assetreserve]', function (el) { openReservationForm(C.assetById(state, el.dataset.assetreserve)); });
+  on('[data-assetedit]', function (el) { openAssetForm(C.assetById(state, el.dataset.assetedit)); });
+  on('[data-assetconsume]', function (el) {
+    var r = C.adjustAssetQty(state, el.dataset.assetconsume, -1, { actor: actor() });
+    save(); render(); toast(r.low ? '⚠ ' + t('lowStock') : t('saved'));
+  });
+  on('[data-assetrestock]', function (el) {
+    openModal(t('restock'), field(t('quantity'), 'qty', 10, 'type="number" min="1"'),
+      function (d) {
+        C.adjustAssetQty(state, el.dataset.assetrestock,
+          Math.max(1, Math.floor(C.num(d.qty) || 1)), { actor: actor() });
+        save(); render(); toast(t('saved'));
+      });
+  });
+  on('[data-assetdel]', function (el) {
+    if (!needPerm('assets', 'edit')) return;
+    confirmAction(t('confirmDelete'), function () {
+      snapshot();
+      state.assets = state.assets.filter(function (a) { return a.id !== el.dataset.assetdel; });
+      save(); render(); toast(t('deleted'), true);
+    });
+  });
+  on('[data-returnloan]', function (el) {
+    C.returnAsset(state, el.dataset.returnloan, { actor: actor() });
+    save(); render(); toast(t('returnAsset') + ' ✓');
+  });
+  on('[data-donemaint]', function (el) {
+    C.completeMaintenance(state, el.dataset.donemaint, { actor: actor() });
+    save(); render(); toast(t('maintDone') + ' ✓');
+  });
+  var eab = $('#exportAssetsBtn');
+  if (eab) eab.onclick = function () {
+    if (!needPerm('assets', 'export')) return;
+    var rows = [['code', 'name', 'category', 'floor', 'location', 'cabinet',
+      'custodian', 'quantity', 'status', 'purchaseDate', 'purchasePrice',
+      'warrantyUntil', 'serial', 'note']].concat((state.assets || []).map(function (a) {
+      return [a.code, a.name, a.category, a.floor, a.location, a.cabinet,
+        a.custodian, a.quantity, a.status, a.purchaseDate,
+        pricesVisible() ? a.purchasePrice : '', a.warrantyUntil, a.serial, a.note];
+    }));
+    download('assets.csv', '\uFEFF' + C.toCSV(rows), 'text/csv;charset=utf-8');
+  };
+  var iaf = $('#importAssetsFile');
+  if (iaf) iaf.onchange = function () {
+    var file = iaf.files[0]; if (!file) return;
+    file.text().then(function (text) {
+      var res = C.assetsFromCSV(text, state.seq.asset || 0);
+      state.assets = state.assets.concat(res.assets);
+      state.seq.asset = res.seq;
+      save(); render(); toast(t('saved') + ' +' + res.assets.length);
+    });
+  };
+  var pal = $('#printAllLabelsBtn');
+  if (pal) pal.onclick = function () { printAssetLabels(state.assets || []); };
+  var blb = $('#batchLabelsBtn');
+  if (blb) blb.onclick = function () {
+    var list = (state.assets || []).filter(function (a) { return selectedAssets[a.id]; });
+    if (!list.length) { toast(t('required')); return; }
+    printAssetLabels(list);
+  };
+  var bab = $('#batchAssetBtn');
+  if (bab) bab.onclick = function () {
+    var ids = Object.keys(selectedAssets).filter(function (k) { return selectedAssets[k]; });
+    if (!ids.length) { toast(t('required')); return; }
+    openModal(t('batchUpdate') + '（' + ids.length + '）',
+      field(t('floor'), 'floor', '') + field(t('room'), 'location', '') +
+      field(t('cabinet'), 'cabinet', '') + field(t('custodian'), 'custodian', ''),
+      function (d) {
+        var r = C.batchUpdateAssets(state, ids, d, actor());
+        save(); render(); toast(t('saved') + ' ' + r.changed);
+      });
+  };
+  var akb = $('#addKitBtn'); if (akb) akb.onclick = openKitForm;
+  on('[data-borrowkit]', function (el) {
+    var kit = (state.assetKits || []).find(function (k) { return k.id === el.dataset.borrowkit; });
+    openBorrowForm(null, kit);
+  });
+  on('[data-delkit]', function (el) {
+    confirmAction(t('confirmDelete'), function () {
+      snapshot();
+      state.assetKits = state.assetKits.filter(function (k) { return k.id !== el.dataset.delkit; });
+      save(); render(); toast(t('deleted'), true);
+    });
+  });
+  on('[data-delresv]', function (el) {
+    var r = (state.assetReservations || []).find(function (x) { return x.id === el.dataset.delresv; });
+    if (r) r.status = 'cancelled';
+    save(); render(); toast(t('saved'));
+  });
+  var ssb = $('#stockStartBtn');
+  if (ssb) ssb.onclick = function () {
+    stocktakeLocation = ($('#stockLocFilter') || {}).value || '';
+    C.startStocktake(state, { location: stocktakeLocation.trim(), actor: actor() });
+    save(); render(); toast(t('stocktake') + ' ✓');
+  };
+  function openStock() {
+    return (state.stocktakes || []).find(function (s) { return s.status === 'open'; });
+  }
+  var smb = $('#stockMarkBtn');
+  if (smb) smb.onclick = function () {
+    var session = openStock(); if (!session) return;
+    var parsed = C.parseScannedCode($('#stockCodeInput').value);
+    var res = C.markStocktake(state, session.id, parsed.code,
+      ($('#stockLocInput') || {}).value.trim(), actor());
+    save(); render();
+    toast(res.ok ? t('stocktakeChecked') + '：' + res.asset.code
+      : t('unexpectedCode') + ' ' + parsed.code);
+  };
+  var scb2 = $('#stockScanBtn');
+  if (scb2) scb2.onclick = function () {
+    startScanGeneric(function (raw) {
+      var session = openStock(); if (!session) return;
+      var parsed = C.parseScannedCode(raw);
+      var res = C.markStocktake(state, session.id, parsed.code, '', actor());
+      save(); render();
+      toast(res.ok ? t('stocktakeChecked') + '：' + res.asset.code
+        : t('unexpectedCode') + ' ' + parsed.code);
+    }, t('stocktake'));
+  };
+  var spb2 = $('#stockPrintBtn');
+  if (spb2) spb2.onclick = function () {
+    var session = openStock(); if (!session) return;
+    var rep = C.stocktakeReport(state, session.id);
+    printHtml(t('stocktake'),
+      '<p>' + esc(t('stocktakeChecked')) + ' ' + rep.checked + '/' + rep.expected + '</p>' +
+      '<h2>' + esc(t('stocktakeMissing')) + '</h2><table>' + rep.missing.map(function (a) {
+        return '<tr><td>' + esc(a.code) + '</td><td>' + esc(a.name) + '</td><td>' +
+          esc(C.assetLocation(a)) + '</td></tr>';
+      }).join('') + '</table><h2>' + esc(t('stocktakeMisplaced')) + '</h2><table>' +
+      rep.misplaced.map(function (m) {
+        return '<tr><td>' + esc(m.asset.code) + '</td><td>' + esc(m.recorded) +
+          '</td><td>' + esc(m.observed) + '</td></tr>';
+      }).join('') + '</table>');
+  };
+  var sfb = $('#stockFinishBtn');
+  if (sfb) sfb.onclick = function () {
+    var session = openStock(); if (!session) return;
+    confirmAction(t('finishStocktake'), function () {
+      C.finishStocktake(state, session.id, actor());
+      save(); render(); toast(t('stocktake') + ' ✓');
+    });
+  };
+  /* claims */
+  var acb2 = $('#addClaimBtn'); if (acb2) acb2.onclick = function () { openClaimForm(null); };
+  var css = $('#claimStatusSel');
+  if (css) css.onchange = function () { claimStatusFilter = css.value; render(); };
+  var csb = $('#claimSettingsBtn'); if (csb) csb.onclick = openClaimSettings;
+  var cab = $('#claimAccountingBtn');
+  if (cab) cab.onclick = function () {
+    if (!needPerm('claims', 'export')) return;
+    var rows = C.claimsAccountingRows(state,
+      { from: '0000-01-01', to: '9999-12-31' },
+      { categories: {} });
+    download('claims-accounting.csv', '\uFEFF' + C.toCSV(rows), 'text/csv;charset=utf-8');
+  };
+  var cpl = $('#claimPayListBtn');
+  if (cpl) cpl.onclick = function () {
+    var list = (state.claims || []).filter(function (c) { return c.status === 'approved'; });
+    printHtml(t('printPayList'), '<table><thead><tr><th>' + esc(t('claimNo')) +
+      '</th><th>' + esc(t('claimant')) + '</th><th>' + esc(t('claimAmount')) +
+      '</th><th>' + esc(t('settlement')) + '</th></tr></thead><tbody>' +
+      list.map(function (c) {
+        var s = C.advanceSettlement(c);
+        return '<tr><td>' + esc(c.claimNo) + '</td><td>' + esc(c.claimant) +
+          '</td><td>' + esc(C.fmtMoney(c.amount, state.org.currency)) + '</td><td>' +
+          esc(C.fmtMoney(s.diff, state.org.currency)) + '</td></tr>';
+      }).join('') + '</tbody></table>');
+  };
+  on('[data-claimedit]', function (el) { openClaimForm(C.claimById(state, el.dataset.claimedit)); });
+  on('[data-claimprint]', function (el) { printClaim(C.claimById(state, el.dataset.claimprint)); });
+  on('[data-claimaudit]', function (el) {
+    var c = C.claimById(state, el.dataset.claimaudit);
+    openModal(t('claimAudit') + ' · ' + (c.claimNo || ''),
+      (c.audit || []).map(function (x) {
+        return '<div class="item-meta">' + esc(x.at.slice(0, 16).replace('T', ' ')) +
+          ' · ' + esc(x.actor) + ' · ' + esc(x.action) +
+          (x.detail ? ' · ' + esc(x.detail) : '') + '</div>';
+      }).join('') || '<p>' + esc(t('noData')) + '</p>',
+      function () { return true; });
+    var submit = $('#modalForm button[type="submit"]');
+    if (submit) submit.textContent = t('close');
+  });
+  on('[data-claimaction]', function (el) {
+    var parts = el.dataset.claimaction.split(':');
+    var claim = C.claimById(state, parts[0]), action = parts[1];
+    function doAction(reason) {
+      var res = C.transitionClaim(state, claim.id, action,
+        { actor: actor(), actorUserId: curUser() ? curUser().id : '',
+          reason: reason || '', date: C.todayStr() });
+      if (!res.ok) {
+        toast(res.error === 'self-approval' ? t('selfApprovalWarn')
+          : res.error === 'actor-required' ? t('actorName') : t('error'));
+        return;
+      }
+      save(); render();
+      toast(res.pendingSecond ? t('pendingSecond') : claimStatusLabel(claim.status) + ' ✓');
+      checkPopups();
+    }
+    if (action === 'returnForInfo' || action === 'reject') {
+      openModal(t(action === 'reject' ? 'rejectClaim' : 'returnForInfo'),
+        field(t('decisionReason') + ' *', 'reason', '', 'required'),
+        function (d) { doAction(d.reason); });
+    } else if (action === 'approve' || action === 'pay') {
+      confirmAction(claimStatusLabel(claim.status) + ' → ' +
+        t(action === 'pay' ? 'payClaim' : 'approveClaim') + '：' +
+        C.fmtMoney(claim.amount, state.org.currency) + ' ' + claim.claimant,
+        function () { doAction(''); }, t('confirmExport'));
+    } else doAction('');
+  });
+  /* users */
+  var aub = $('#addUserBtn');
+  if (aub) aub.onclick = function () { adminGate(openUserForm); };
+  on('[data-switchuser]', function (el) {
+    var x = (state.users || []).find(function (u) { return u.id === el.dataset.switchuser; });
+    if (x && !x.disabled) switchToUser(x);
+  });
+  on('[data-permuser]', function (el) {
+    var x = (state.users || []).find(function (u) { return u.id === el.dataset.permuser; });
+    adminGate(function () { openPermMatrix(x); });
+  });
+  on('[data-toggleuser]', function (el) {
+    var x = (state.users || []).find(function (u) { return u.id === el.dataset.toggleuser; });
+    adminGate(function () {
+      x.disabled = !x.disabled;
+      C.logLogin(state, x, x.disabled ? 'disabled' : 'enabled');
+      save(); render(); toast(t('saved'));
+    });
+  });
+  on('[data-resetpin]', function (el) {
+    var x = (state.users || []).find(function (u) { return u.id === el.dataset.resetpin; });
+    adminGate(function () {
+      openModal(t('resetPin') + ' · ' + x.name,
+        field(t('userPin'), 'pin', '', 'type="password" inputmode="numeric" maxlength="8"'),
+        function (d) {
+          if (d.pin && !/^\d{4,8}$/.test(d.pin)) { toast(t('required')); return false; }
+          x.pinHash = d.pin ? C.hashPin(d.pin) : '';
+          save(); render(); toast(t('saved'));
+        });
+    });
+  });
+  /* cloud / backup */
+  function includePhotos() {
+    var el = $('input[name="includePhotos"]');
+    return !el || el.checked;
+  }
+  var shb = $('#shareBackupBtn');
+  if (shb) shb.onclick = function () {
+    if (!needPerm('backup', 'export')) return;
+    var name = C.backupFileName(C.todayStr(), false);
+    shareBackupFile(name, backupPayload(includePhotos()), 'application/json');
+  };
+  var ebb = $('#encryptedBackupBtn');
+  if (ebb) ebb.onclick = function () {
+    if (!needPerm('backup', 'export')) return;
+    openModal(t('encryptedBackup'),
+      '<p class="item-meta">' + esc(t('encryptNote')) + '</p>' +
+      field(t('masterPassword') + ' *', 'password', '', 'type="password" required'),
+      function (d) {
+        if (!d.password) { toast(t('required')); return false; }
+        encryptBackup(backupPayload(includePhotos()), d.password).then(function (text) {
+          var name = C.backupFileName(C.todayStr(), true);
+          download(name, text, 'application/json');
+          recordAndSave({ destination: 'encrypted-download', fileName: name,
+            bytes: text.length, encrypted: true });
+          render(); toast(t('saved'));
+        }).catch(function () { toast(t('error')); });
+      });
+  };
+  var ief = $('#importEncryptedFile');
+  if (ief) ief.onchange = function () {
+    var file = ief.files[0]; if (!file) return;
+    file.text().then(function (text) {
+      var parsed = null;
+      try { parsed = JSON.parse(text); } catch (e) { /* ignore */ }
+      if (parsed && parsed.encrypted) {
+        openModal(t('decryptPrompt'),
+          field(t('masterPassword'), 'password', '', 'type="password"'),
+          function (d) {
+            decryptBackup(text, d.password).then(function (plain) {
+              askRestoreStrategy(plain);
+            }).catch(function () { toast(t('wrongPassword')); });
+          });
+      } else askRestoreStrategy(text);
+    });
+  };
+  var pfb = $('#pickFolderBtn');
+  if (pfb) pfb.onclick = function () {
+    window.showDirectoryPicker().then(function (dir) {
+      var name = C.backupFileName(C.todayStr(), false);
+      return dir.getFileHandle(name, { create: true }).then(function (fh) {
+        return fh.createWritable();
+      }).then(function (w) {
+        var content = backupPayload(includePhotos());
+        return w.write(content).then(function () { return w.close(); })
+          .then(function () {
+            recordAndSave({ destination: 'folder', fileName: name, bytes: content.length });
+            render(); toast(t('saved'));
+          });
+      });
+    }).catch(function () { toast(t('error')); });
+  };
+  var scc = $('#saveCloudCfgBtn');
+  if (scc) scc.onclick = function () {
+    saveCloudConfig({
+      googleClientId: $('input[name="googleClientId"]').value.trim(),
+      microsoftClientId: $('input[name="microsoftClientId"]').value.trim()
+    });
+    var auto = $('input[name="cloudAutoBackup"]');
+    state.settings.cloudAutoBackup = !!(auto && auto.checked);
+    var keep = $('input[name="backupKeepN"]');
+    if (keep) state.settings.backupKeepN = Math.max(1, Math.floor(C.num(keep.value) || 7));
+    save(); render(); toast(t('saved'));
+  };
+  function cloudUpload(provider) {
+    if (!needPerm('backup', 'export')) return;
+    var name = C.backupFileName(C.todayStr(), false);
+    var content = backupPayload(includePhotos());
+    confirmAction(t('uploadSummary') + '：' + name + '（' + content.length + ' B）',
+      function () {
+        if (provider === 'google') googleUpload(name, content);
+        else microsoftUpload(name, content);
+      }, t('confirmExport'));
+  }
+  var gub = $('#googleUploadBtn'); if (gub) gub.onclick = function () { cloudUpload('google'); };
+  var mub = $('#msUploadBtn'); if (mub) mub.onclick = function () { cloudUpload('microsoft'); };
+  var gdb = $('#googleDownloadBtn'); if (gdb) gdb.onclick = googleDownloadLatest;
+  var mdb = $('#msDownloadBtn'); if (mdb) mdb.onclick = microsoftDownloadLatest;
+  var cdb = $('#cloudDisconnectBtn');
+  if (cdb) cdb.onclick = function () {
+    cloudTokens = { google: '', microsoft: '' };
+    saveCloudConfig({});
+    render(); toast(t('disconnect') + ' ✓');
+  };
+  var ib2 = $('#installBtn');
+  if (ib2) ib2.onclick = function () {
+    if (deferredInstall) deferredInstall.prompt();
+  };
+  /* org type + fee charges */
+  var ots = $('#orgTypeSel');
+  if (ots) ots.onchange = function () {
+    state.settings.orgType = ots.value;
+    save(); render(); toast(t('saved'));
+  };
+  var afc = $('#addFeeChargeBtn');
+  if (afc) afc.onclick = function () {
+    var month = C.todayStr().slice(0, 7);
+    var created = 0;
+    (state.members || []).forEach(function (m) {
+      if (!(C.num(m.monthlyFee) > 0)) return;
+      var exists = (state.feeCharges || []).some(function (f) {
+        return f.memberId === m.id && f.month === month;
+      });
+      if (exists) return;
+      state.feeCharges.push({ id: C.uid('fee'), memberId: m.id,
+        name: m.name, month: month, amount: C.round2(C.num(m.monthlyFee)),
+        dueDate: month + '-07' });
+      created++;
+    });
+    save(); render(); toast(t('saved') + ' +' + created);
+  };
+}
+
 /* ---------- settings ---------- */
 function backupStatusHtml() {
 var bk = C.backupStatus(state, C.todayStr());
@@ -1088,10 +2952,10 @@ esc(bk.never? t('neverBackedUp'): bk.lastBackupAt.slice(0, 10) + '（' + bk.days
 '" style="max-width:100px"></label></div></div>';
 }
 function doBackup() {
-download('gathersteward-backup-' + C.todayStr() + '.json',
-JSON.stringify(C.exportData(state), null, 2), 'application/json');
-state.settings.lastBackupAt = new Date().toISOString();
-save();
+var name = C.backupFileName(C.todayStr(), false);
+var content = backupPayload(true);
+download(name, content, 'application/json');
+recordAndSave({ destination: 'download', fileName: name, bytes: content.length });
 }
 var ISSUE_KEYS = { 'orphan-registration-event': 'issueOrphanRegEvent',
 'orphan-registration-member': 'issueOrphanRegMember', 'possible-duplicate-member': 'issueDupMember',
@@ -1100,7 +2964,13 @@ var ISSUE_KEYS = { 'orphan-registration-event': 'issueOrphanRegEvent',
 'duplicate-receipt': 'issueDupReceipt', 'donation-bad-amount': 'issueBadAmount',
 'orphan-donation-member': 'issueOrphanDonation', 'orphan-shift-assignee': 'issueOrphanShift',
 'duplicate-shift-assignee': 'issueDupShift', 'duplicate-registration': 'issueDupReg',
-'orphan-swap-shift': 'issueOrphanSwap'};
+'orphan-swap-shift': 'issueOrphanSwap',
+'duplicate-asset-code': 'issueDupAssetCode', 'missing-asset-code': 'issueMissingAssetCode',
+'loan-no-borrower': 'issueLoanNoBorrower', 'loan-overdue': 'issueLoanOverdue',
+'warranty-expired': 'issueWarrantyExpired', 'orphan-loan-asset': 'issueOrphanLoan',
+'orphan-maintenance-asset': 'issueOrphanMaint', 'asset-bad-qty': 'issueAssetBadQty',
+'claim-bad-amount': 'issueClaimBadAmount', 'duplicate-claim-no': 'issueDupClaimNo',
+'claim-no-receipt': 'issueClaimNoReceipt'};
 function showIntegrity() {
 var res = C.integrityCheck(state);
 var box = $('#integrityResult');
@@ -1134,8 +3004,10 @@ return '<div class="barcode-box"><svg width="' + (b.width * scale) + '" height="
 rects + '</svg><div class="barcode-text">' + esc(b.text) + '</div></div>';
 }
 function showMemberBarcode(m) {
-openModal(t('barcodeTitle') + ' · ' + m.name,
-barcodeSvg(m.code) + '<p class="item-meta">' + esc(t('barcodeNote')) + '</p>',
+openModal(t('memberQR') + ' · ' + m.name,
+'<div style="text-align:center">' + qrSvg('GSMEMBER:' + m.code, 220) +
+'<div class="item-title">' + esc(m.code) + '</div>' + barcodeSvg(m.code) + '</div>' +
+'<p class="item-meta">' + esc(t('qrNote')) + ' ' + esc(t('barcodeNote')) + '</p>',
 function () { return true;});
 var submit = $('#modalForm button[type="submit"]');
 if (submit) submit.textContent = t('close');
@@ -1194,6 +3066,18 @@ checkField(t('highContrast'), 'contrast', s.contrast) +
 checkField(t('reducedMotion'), 'reducedMotion', s.reducedMotion) +
 checkField(t('hideAmounts'), 'hideAmounts', s.hideAmounts) +
 checkField(t('lockSensitive'), 'lockSensitive', s.lockSensitive) +
+selectField(t('orgType'), 'orgType', C.ORG_TYPES.map(function (ot) {
+return { value: ot, label: t('org' + ot.charAt(0).toUpperCase() + ot.slice(1)) };
+}), orgType()) +
+'<p class="item-meta">' + esc(t('orgTypeNote')) + '</p>' +
+field(t('actorName'), 'actorName', s.actorName || '') +
+checkField(t('gentlePopups'), 'gentlePopups', s.gentlePopups !== false) +
+checkField(t('focusMode'), 'focusMode', !!s.focusMode) +
+checkField(t('quietHours'), 'quietEnabled', !!(s.quietHours && s.quietHours.enabled)) +
+'<div class="form-grid">' +
+field(t('startTime'), 'quietFrom', (s.quietHours || {}).from || '10:00', 'type="time"') +
+field(t('endTime'), 'quietTo', (s.quietHours || {}).to || '12:30', 'type="time"') +
+'</div><p class="item-meta">' + esc(t('quietWorship')) + '</p>' +
 '<div class="row"><button class="btn btn-primary btn-big" id="saveSettingsBtn" type="button">' +
 esc(t('save')) + '</button>' +
 '<button class="btn btn-big" id="readAloudBtn" type="button">🔊 ' + esc(t('readAloud')) + '</button></div></div>' +
@@ -1215,7 +3099,8 @@ esc(t('lockNow')) + '</button>': '') + '</div></div>' +
 '</div>' + backupStatusHtml() +
 '<div class="row" style="margin-top:1rem"><button class="btn" id="integrityBtn" type="button">' +
 esc(t('integrityRun')) + '</button></div><div id="integrityResult"></div>' +
-'<p class="item-meta">' + esc(t('privacyNote')) + '</p></div>';
+"<p class=\"item-meta\">" + esc(t('privacyNote')) + '</p></div>' +
+usersHtml() + cloudHtml() + mobileHtml();
 }
 
 /* ---------- demo data ---------- */
@@ -1270,6 +3155,41 @@ state.announcements.push({ id: 'demo-notice-1', title: '',
 body: '誠邀你今個主日一齊崇拜，上午十時禮堂見！', audience: '',
 status: 'draft', createdAt: new Date().toISOString(), sentAt: ''});
 }
+if (!(state.assets || []).length) {
+var demoAssets = orgType() === 'tutoring'
+? [['平板電腦', 'computer', '課室 A'], ['教材套裝', 'children', '教材櫃'],
+['投影機', 'display', '課室 B'], ['電池 AA', 'consumable', '文具櫃']]
+: orgType() === 'activity'
+? [['藍牙喇叭', 'audio', '活動室'], ['摺枱', 'furniture', '儲物室'],
+['投影機', 'display', '活動室'], ['紙巾', 'consumable', '接待處']]
+: [['音響套裝主機', 'audio', '禮堂'], ['無線咪', 'audio', '禮堂'],
+['投影機', 'display', '副堂'], ['摺椅', 'furniture', '儲物室'],
+['電池 AA', 'consumable', '接待處']];
+demoAssets.forEach(function (da, i) {
+state.assets.push({ id: 'demo-asset-' + i, code: C.nextAssetCode(state),
+name: da[0], category: da[1], floor: '', location: da[2], cabinet: '',
+custodian: '', quantity: da[1] === 'consumable' ? 8 : 1,
+status: 'available', purchaseDate: C.addDays(today, -365),
+purchasePrice: da[1] === 'consumable' ? 5 : 2000,
+warrantyUntil: C.addDays(today, 180), serial: '',
+usefulLifeYears: 5, salvageValue: 0,
+isConsumable: da[1] === 'consumable', minQty: da[1] === 'consumable' ? 10 : 0,
+custom: {}, note: '示範', createdAt: new Date().toISOString()});
+});
+if (state.assets.length >= 2) {
+state.assetKits.push({ id: 'demo-kit-1',
+name: orgType() === 'tutoring' ? '課堂套裝' : '崇拜音響套裝',
+assetIds: state.assets.slice(0, 2).map(function (a) { return a.id; }), note: '示範' });
+}
+}
+if (!(state.claims || []).length) {
+state.claims.push({ id: 'demo-claim-1', claimNo: C.nextClaimNo(state),
+claimant: '陳小明', date: today, category: 'supplies', amount: 128,
+purpose: '示範：活動物資', eventId: '', eventTitle: '', assetId: '',
+receiptNo: 'DEMO-001', payMethod: 'self', advanceAmount: 0,
+receiptPhoto: '', status: 'submitted', audit: [],
+createdAt: new Date().toISOString() });
+}
 save(); render(); toast(t('saved'), true);
 }
 
@@ -1283,18 +3203,22 @@ window.print();
 /* ---------- render + wiring ---------- */
 var VIEWS = { today: viewToday, events: viewEvents, checkin: viewCheckin,
 members: viewMembers, donations: viewDonations, volunteers: viewVolunteers,
-notices: viewNotices, reports: viewReports, ai: viewAI, settings: viewSettings};
+notices: viewNotices, reports: viewReports, ai: viewAI, settings: viewSettings,
+assets: viewAssets, claims: viewClaims};
 
 function sensitiveLocked() {
 return state.settings.pinHash && state.settings.lockSensitive &&!unlocked &&
-(view === 'donations' || view === 'members' || view === 'reports');
+(view === 'donations' || view === 'members' || view === 'reports' || view === 'claims');
 }
 function render() {
 renderChrome();
 if (sensitiveLocked()) { showLock(); return;}
 $('#main').innerHTML = VIEWS[view]();
 wire();
+wireV130();
+renderBottomNav();
 resetIdle();
+setTimeout(checkPopups, 600);
 }
 function on(sel, fn) { $all(sel).forEach(function (el) { el.onclick = function () { fn(el);};});}
 
@@ -1338,7 +3262,7 @@ var res = C.checkinByCode(state, checkinEventId, $('#codeInput').value);
 if (!res.ok) toast(t(res.error === 'not-registered'? 'notRegistered': 'codeNotFound'));
 else { save(); render(); toast(t('present') + '：' + res.registration.name);}
 };
-var scb = $('#scanBtn'); if (scb) scb.onclick = startScan;
+var scb = $('#scanBtn'); if (scb) scb.onclick = function () { startScanGeneric(null, t('scanCode')); };
 on('[data-verifypickup]', function (el) {
 var regId = el.dataset.verifypickup;
 var item = C.pickupList(state, checkinEventId).find(function (x) { return x.regId === regId;});
@@ -1661,6 +3585,18 @@ state.settings.contrast = $('input[name="contrast"]').checked;
 state.settings.reducedMotion = $('input[name="reducedMotion"]').checked;
 state.settings.hideAmounts = $('input[name="hideAmounts"]').checked;
 state.settings.lockSensitive = $('input[name="lockSensitive"]').checked;
+var otsEl = $('select[name="orgType"]');
+if (otsEl) state.settings.orgType = otsEl.value;
+var anEl = $('input[name="actorName"]');
+if (anEl) state.settings.actorName = anEl.value.trim();
+var gpEl = $('input[name="gentlePopups"]');
+if (gpEl) state.settings.gentlePopups = gpEl.checked;
+var fmEl = $('input[name="focusMode"]');
+if (fmEl) state.settings.focusMode = fmEl.checked;
+state.settings.quietHours = {
+enabled: !!($('input[name="quietEnabled"]') || {}).checked,
+from: ($('input[name="quietFrom"]') || {}).value || '10:00',
+to: ($('input[name="quietTo"]') || {}).value || '12:30', days: [0]};
 save(); render(); toast(t('saved'));
 };
 var ra = $('#readAloudBtn');
@@ -1778,6 +3714,8 @@ save(); render();
 toast(isAdv()? t('advancedMode'): t('generalMode'));
 };
 $('#lockBtn').onclick = function () { unlocked = false; showLock();};
+var bellBtn = $('#bellBtn');
+if (bellBtn) bellBtn.onclick = openNotificationCenter;
 
 if (location.search.indexOf('autotest=1') >= 0) {
 window.__GS_AUTOTEST__ = function () {
@@ -1790,7 +3728,9 @@ var rep = C.buildReport(s, 'summary', { from: C.todayStr(), to: C.todayStr()});
 var bc = C.code39Bars('GS-0001');
 var integ = C.integrityCheck(s);
 return { ok: r1.ok && r2.waitlisted &&!!c.promoted && rep.summary.length > 0 &&
-bc.bars.length > 10 && integ.issues.length >= 0, version: C.VERSION};
+bc.bars.length > 10 && integ.issues.length >= 0 &&
+C.qrEncode('GS-A-0001').size === 21 &&
+C.parseScannedCode('GS-A-0001').kind === 'asset', version: C.VERSION};
 };
 }
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {

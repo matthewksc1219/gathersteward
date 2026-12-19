@@ -1,7 +1,7 @@
 /* 聚好管家 GatherSteward — core logic (pure, testable in Node & browser) */
 (function (global) {
   'use strict';
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
 
   function uid(prefix) {
     return (prefix || 'id') + '-' + Date.now().toString(36) + '-' +
@@ -77,13 +77,21 @@
       org: { name: '', currency: 'HK$' },
       members: [], events: [], registrations: [],
       donations: [], shifts: [], announcements: [], swapRequests: [],
+      assets: [], assetLoans: [], assetMaintenance: [], assetKits: [],
+      assetReservations: [], assetAudit: [], stocktakes: [],
+      claims: [], users: [], loginAudit: [], backupHistory: [], feeCharges: [],
       settings: {
         mode: 'general', lang: 'zh-Hant', fontScale: 1,
         contrast: false, reducedMotion: false, hideAmounts: true,
         pinHash: '', idleLockMin: 0, lockSensitive: false,
-        lastBackupAt: '', backupRemindDays: 14
+        lastBackupAt: '', backupRemindDays: 14,
+        dualApprovalThreshold: 500, budgets: {}, claimCategories: [],
+        currentUserId: '', actorName: '', cloudAutoBackup: false,
+        backupKeepN: 7, gentlePopups: true, focusMode: false,
+        quietHours: { enabled: false, from: '10:00', to: '12:30', days: [0] },
+        orgType: 'church'
       },
-      seq: { member: 0, receipt: 0 }
+      seq: { member: 0, receipt: 0, asset: 0, claim: 0 }
     };
   }
 
@@ -254,7 +262,7 @@
   }
 
   /* ---- import / export: API keys NEVER included ---- */
-  var SECRET_KEYS = ['apiKey', 'api_key', 'key', 'token', 'secret', 'password', 'agents'];
+  var SECRET_KEYS = ['apiKey', 'api_key', 'key', 'token', 'secret', 'password', 'agents', 'pinHash', 'clientId', 'accessToken', 'refreshToken'];
   function stripSecrets(obj) {
     if (Array.isArray(obj)) return obj.map(stripSecrets);
     if (obj && typeof obj === 'object') {
@@ -267,9 +275,18 @@
     }
     return obj;
   }
-  function exportData(state) {
+  /* Export NEVER contains API keys, PIN hashes, OAuth client IDs/tokens.
+     opts.includePhotos=false strips claim receipt thumbnails (size/privacy).
+     Local user profiles travel with the backup, but their PIN hashes are
+     stripped: on the new device each user sets a fresh PIN. */
+  function exportData(state, opts) {
+    opts = opts || {};
     var clean = stripSecrets(JSON.parse(JSON.stringify(state)));
     if (clean.settings) clean.settings.pinHash = '';
+    (clean.users || []).forEach(function (u) { u.pinHash = ''; });
+    if (opts.includePhotos === false && clean.claims) {
+      clean.claims.forEach(function (c) { c.receiptPhoto = ''; });
+    }
     return {
       app: 'GatherSteward', version: VERSION,
       exportedAt: new Date().toISOString(), data: clean
@@ -278,7 +295,7 @@
   function validateImport(payload) {
     if (!payload || typeof payload !== 'object') return { ok: false, error: 'not-object' };
     var data = payload.data || payload;
-    var arrays = ['members', 'events', 'registrations', 'donations', 'shifts', 'announcements', 'swapRequests'];
+    var arrays = ['members', 'events', 'registrations', 'donations', 'shifts', 'announcements', 'swapRequests', 'assets', 'assetLoans', 'assetMaintenance', 'assetKits', 'assetReservations', 'assetAudit', 'stocktakes', 'claims', 'users', 'loginAudit', 'backupHistory', 'feeCharges'];
     for (var i = 0; i < arrays.length; i++) {
       if (data[arrays[i]] != null && !Array.isArray(data[arrays[i]]))
         return { ok: false, error: 'bad-' + arrays[i] };
@@ -289,12 +306,15 @@
     arrays.forEach(function (k) { base[k] = data[k] || []; });
     if (data.org) base.org = { name: String(data.org.name || ''), currency: String(data.org.currency || 'HK$') };
     if (data.settings) {
-      ['mode', 'lang', 'fontScale', 'contrast', 'reducedMotion', 'hideAmounts', 'idleLockMin', 'lockSensitive', 'lastBackupAt', 'backupRemindDays']
+      ['mode', 'lang', 'fontScale', 'contrast', 'reducedMotion', 'hideAmounts', 'idleLockMin', 'lockSensitive', 'lastBackupAt', 'backupRemindDays', 'dualApprovalThreshold', 'budgets', 'claimCategories', 'actorName', 'backupKeepN', 'gentlePopups', 'focusMode', 'quietHours', 'orgType']
         .forEach(function (k) { if (data.settings[k] != null) base.settings[k] = data.settings[k]; });
       base.settings.pinHash = ''; /* PIN never imported */
     }
-    if (data.seq) base.seq = { member: num(data.seq.member), receipt: num(data.seq.receipt) };
-    return { ok: true, state: stripSecrets(base) };
+    if (data.seq) base.seq = { member: num(data.seq.member), receipt: num(data.seq.receipt), asset: num(data.seq.asset), claim: num(data.seq.claim) };
+    var cleanState = stripSecrets(base);
+    cleanState.settings.pinHash = ''; /* PIN hashes never travel */
+    (cleanState.users || []).forEach(function (u) { u.pinHash = ''; });
+    return { ok: true, state: cleanState };
   }
   function membersFromCSV(text, startSeq) {
     var rows = parseCSV(text);
@@ -390,7 +410,7 @@
       return row;
     });
   }
-  var REPORT_TYPES = ['summary', 'events', 'members', 'donations', 'volunteers', 'notices'];
+  var REPORT_TYPES = ['summary', 'events', 'members', 'donations', 'volunteers', 'notices', 'assets', 'claims'];
   /* opts: {from,to, includeDonorDetail, includeContacts}
      Privacy defaults: donations anonymous aggregate (no donor names),
      members aggregate (no contact detail). Detail only on explicit opt-in. */
@@ -596,6 +616,87 @@
         }) });
       report.tables.push({ id: 'byAudience', columns: ['label', 'count'],
         rows: objToRows(byAudience, 'count') });
+    } else if (type === 'assets') {
+      var asum = assetSummary(state, range, opts.today || todayStr());
+      report.sensitiveAmounts = true;
+      report.summary = [
+        { key: 'assetTotal', value: asum.total },
+        { key: 'assetAvailable', value: asum.available },
+        { key: 'assetBorrowed', value: asum.borrowed },
+        { key: 'assetOverdue', value: asum.overdue.length },
+        { key: 'assetMaintenanceOpen', value: asum.maintenanceOpen },
+        { key: 'assetHealthScore', value: asum.health.score },
+        { key: 'assetTotalCost', value: asum.totalCost, money: true },
+        { key: 'assetCurrentValue', value: asum.currentValue, money: true },
+        { key: 'maintenanceCost', value: asum.maintenanceCost, money: true }
+      ];
+      report.charts.push({ id: 'assetByCategory', data: asum.byCategory, format: 'number' });
+      report.charts.push({ id: 'assetByStatus', data: asum.byStatus, format: 'number' });
+      report.tables.push({ id: 'assetByCategory', columns: ['label', 'count'],
+        rows: objToRows(asum.byCategory, 'count') });
+      report.tables.push({ id: 'assetByLocation', columns: ['label', 'count'],
+        rows: objToRows(asum.byLocation, 'count') });
+      report.tables.push({ id: 'assetByStatus', columns: ['label', 'count'],
+        rows: objToRows(asum.byStatus, 'count') });
+      if (asum.overdue.length) report.containsPersonal = true;
+      report.tables.push({ id: 'assetOverdueLoans',
+        columns: ['code', 'name', 'borrower', 'dueDate', 'daysOverdue'],
+        rows: asum.overdue.map(function (o) {
+          return { code: o.loan.code || '', name: o.asset ? o.asset.name : '',
+            borrower: o.loan.borrower, dueDate: o.loan.dueDate,
+            daysOverdue: o.daysOverdue };
+        }) });
+      report.tables.push({ id: 'assetMaintenance',
+        columns: ['date', 'code', 'issue', 'vendor', 'amount', 'status'],
+        rows: asum.maintenanceRecords.map(function (m) {
+          return { date: m.date, code: m.code || '', issue: m.issue || '',
+            vendor: m.vendor || '', amount: round2(num(m.cost)),
+            status: m.done ? 'verified' : 'pending' };
+        }) });
+      var lastStock = (state.stocktakes || []).slice(-1)[0];
+      if (lastStock) {
+        var srep = stocktakeReport(state, lastStock.id);
+        report.tables.push({ id: 'stocktakeResult',
+          columns: ['label', 'count'],
+          rows: [
+            { label: 'expected', count: srep.expected },
+            { label: 'checked', count: srep.checked },
+            { label: 'missing', count: srep.missing.length },
+            { label: 'extra', count: srep.extra.length },
+            { label: 'misplaced', count: srep.misplaced.length },
+            { label: 'unexpected', count: srep.unexpectedCodes.length }
+          ] });
+      }
+    } else if (type === 'claims') {
+      var csum = claimsSummary(state, range);
+      report.sensitiveAmounts = true;
+      report.containsPersonal = csum.list.length > 0;
+      report.summary = [
+        { key: 'claimCount', value: csum.count },
+        { key: 'claimTotal', value: csum.total, money: true },
+        { key: 'claimPendingApproval', value: csum.pendingApproval },
+        { key: 'claimPendingApprovalAmt', value: csum.pendingApprovalAmt, money: true },
+        { key: 'claimPendingPayment', value: csum.pendingPayment },
+        { key: 'claimPendingPaymentAmt', value: csum.pendingPaymentAmt, money: true },
+        { key: 'claimPaidAmt', value: csum.paidAmt, money: true }
+      ];
+      report.charts.push({ id: 'claimsByCategory', data: csum.byCategory, format: 'money' });
+      report.tables.push({ id: 'claimsByCategory', columns: ['label', 'amount'],
+        rows: objToRows(csum.byCategory, 'amount') });
+      report.tables.push({ id: 'claimsByEvent', columns: ['label', 'amount'],
+        rows: objToRows(csum.byEvent, 'amount') });
+      report.tables.push({ id: 'claimsByClaimant', columns: ['label', 'amount'],
+        rows: objToRows(csum.byClaimant, 'amount') });
+      report.tables.push({ id: 'claimsByStatus', columns: ['label', 'count'],
+        rows: objToRows(csum.byStatus, 'count') });
+      report.tables.push({ id: 'claimDetail',
+        columns: ['date', 'claimNo', 'claimant', 'category', 'amount', 'status'],
+        rows: csum.list.slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; })
+          .map(function (c) {
+            return { date: c.date, claimNo: c.claimNo || '',
+              claimant: c.claimant || '', category: c.category || '',
+              amount: round2(num(c.amount)), status: c.status };
+          }) });
     }
     return report;
   }
@@ -624,7 +725,7 @@
 
   /* ---- v1.2.0 reliability: backup reminder / import diff / integrity ---- */
   function hasAnyData(state) {
-    return ['members','events','registrations','donations','shifts','announcements']
+    return ['members','events','registrations','donations','shifts','announcements','assets','claims']
       .some(function (k) { return (state[k] || []).length > 0; });
   }
   function backupStatus(state, today) {
@@ -640,7 +741,7 @@
       never: !last, hasData: hasAnyData(state),
       overdue: hasAnyData(state) && (!last || days == null || days >= remind) };
   }
-  var COLLECTIONS = ['members','events','registrations','donations','shifts','announcements','swapRequests'];
+  var COLLECTIONS = ['members','events','registrations','donations','shifts','announcements','swapRequests','assets','assetLoans','assetMaintenance','assetKits','assetReservations','assetAudit','stocktakes','claims','users','loginAudit','backupHistory','feeCharges'];
   function importDiff(current, incoming) {
     var diff = { collections: {}, totalAdded: 0, totalRemoved: 0, totalChanged: 0,
       orgChanged: ((current.org || {}).name || '') !== ((incoming.org || {}).name || '') };
@@ -680,7 +781,9 @@
     });
     if (strategy === 'merge-use-imported' && incoming.org && incoming.org.name) out.org = incoming.org;
     out.seq = { member: Math.max(num(out.seq && out.seq.member), num(incoming.seq && incoming.seq.member)),
-      receipt: Math.max(num(out.seq && out.seq.receipt), num(incoming.seq && incoming.seq.receipt)) };
+      receipt: Math.max(num(out.seq && out.seq.receipt), num(incoming.seq && incoming.seq.receipt)),
+      asset: Math.max(num(out.seq && out.seq.asset), num(incoming.seq && incoming.seq.asset)),
+      claim: Math.max(num(out.seq && out.seq.claim), num(incoming.seq && incoming.seq.claim)) };
     return out;
   }
   function integrityCheck(state) {
@@ -735,6 +838,38 @@
           !(state.shifts || []).some(function (s) { return s.id === w.shiftId; }))
         add('orphan-swap-shift', 'warn', w.id, '');
     });
+    var assetIds = {}, assetCodes = {}, todayI = todayStr();
+    (state.assets || []).forEach(function (a) {
+      assetIds[a.id] = a;
+      if (a.code) {
+        if (assetCodes[a.code]) add('duplicate-asset-code', 'warn', a.id, a.code);
+        assetCodes[a.code] = a.id;
+      } else add('missing-asset-code', 'warn', a.id, a.name || '');
+      if (!(num(a.quantity) >= 0)) add('asset-bad-qty', 'error', a.id, a.code || '');
+      if (a.warrantyUntil && a.warrantyUntil < todayI && a.status !== 'retired')
+        add('warranty-expired', 'warn', a.id, a.code || '');
+    });
+    (state.assetLoans || []).forEach(function (l) {
+      if (!assetIds[l.assetId]) add('orphan-loan-asset', 'warn', l.id, l.code || '');
+      if (!l.returnedAt && !String(l.borrower || '').trim())
+        add('loan-no-borrower', 'error', l.id, l.code || '');
+      if (!l.returnedAt && l.dueDate && l.dueDate < todayI)
+        add('loan-overdue', 'warn', l.id, (l.code || '') + ' ' + (l.borrower || ''));
+    });
+    (state.assetMaintenance || []).forEach(function (m) {
+      if (!assetIds[m.assetId]) add('orphan-maintenance-asset', 'warn', m.id, m.code || '');
+    });
+    var claimNos = {};
+    (state.claims || []).forEach(function (c) {
+      if (!(num(c.amount) > 0)) add('claim-bad-amount', 'error', c.id, c.claimNo || '');
+      if (c.claimNo) {
+        if (claimNos[c.claimNo]) add('duplicate-claim-no', 'warn', c.id, c.claimNo);
+        claimNos[c.claimNo] = c.id;
+      }
+      if (['submitted','leaderApproved','financeChecked'].indexOf(c.status) >= 0 &&
+          !c.receiptNo && !c.receiptPhoto)
+        add('claim-no-receipt', 'warn', c.id, c.claimNo || '');
+    });
     return { ok: !issues.some(function (i) { return i.severity === 'error'; }),
       issues: issues,
       errors: issues.filter(function (i) { return i.severity === 'error'; }).length,
@@ -758,6 +893,15 @@
     });
     if (!state.seq) state.seq = { member: 0, receipt: 0 };
     if (state.seq.member < maxSeq) { state.seq.member = maxSeq; actions.push('fix-member-seq'); }
+    var maxAsset = num(state.seq.asset);
+    (state.assets || []).forEach(function (a) {
+      var am = /GS-A-(\d+)/.exec(a.code || '');
+      if (am) maxAsset = Math.max(maxAsset, +am[1]);
+    });
+    (state.assets || []).forEach(function (a) {
+      if (!a.code) { maxAsset++; a.code = assetCode(maxAsset); actions.push('assign-asset-code:' + a.id); }
+    });
+    if (num(state.seq.asset) < maxAsset) { state.seq.asset = maxAsset; actions.push('fix-asset-seq'); }
     return actions;
   }
 
@@ -822,10 +966,10 @@
   }
   function parseScannedCode(text) {
     var s = String(text || '').trim().toUpperCase();
-    var m = /GS-\d{3,}/.exec(s);
+    var m = /GS-A-\d{3,}/.exec(s);
+    if (m) return { kind: 'asset', code: m[0] };
+    m = /GS-\d{3,}/.exec(s);
     if (m) return { kind: 'member', code: m[0] };
-    m = /GS-EV-([A-Z0-9-]+)/.exec(s);
-    if (m) return { kind: 'event', code: s };
     if (s) return { kind: 'unknown', code: s };
     return { kind: 'empty', code: '' };
   }
@@ -911,6 +1055,10 @@
       event: { title: '{event} 邀請', body: '誠邀你參加「{event}」！\n日期：{date} {time}\n地點：{venue}\n名額有限，報名請回覆此訊息。' },
       volunteer: { title: '義工招募', body: '「{event}」需要義工幫手。\n日期：{date} {time}\n地點：{venue}\n有興趣請回覆我哋，多謝你嘅服侍！' },
       thanksGiving: { title: '多謝你嘅奉獻', body: '多謝你對{org}嘅奉獻支持。你嘅擺上幫助我哋繼續服侍社區，願主加倍祝福你。' },
+      classCancel: { title: '停課通知', body: '家長您好：因應安排，「{event}」（{date} {time}）將會停課，補堂安排稍後通知。不便之處，敬請原諒。— {org}' },
+      classMove: { title: '調堂通知', body: '家長您好：「{event}」課堂調動至 {date} {time}，地點 {venue}。如未能出席請回覆我哋。— {org}' },
+      parentNotice: { title: '家長通知', body: '家長您好：有關「{event}」（{date} {time}，{venue}），請留意以下安排。如有查詢請聯絡中心。— {org}' },
+      activityCancel: { title: '活動取消通知', body: '「{event}」（{date} {time}，{venue}）將會取消，退款／改期安排稍後通知。不便之處，敬請原諒。— {org}' },
       weather: { title: '惡劣天氣安排', body: '因應惡劣天氣，「{event}」（{date} {time}，{venue}）安排可能更改。請留意最新通知，出門前先確認，安全至上。' }
     },
     'zh-Hans': {
@@ -918,6 +1066,10 @@
       event: { title: '{event} 邀请', body: '诚邀你参加「{event}」！\n日期：{date} {time}\n地点：{venue}\n名额有限，报名请回复此讯息。' },
       volunteer: { title: '义工招募', body: '「{event}」需要义工帮忙。\n日期：{date} {time}\n地点：{venue}\n有兴趣请回复我们，多谢你的服侍！' },
       thanksGiving: { title: '多谢你的奉献', body: '多谢你对{org}的奉献支持。你的摆上帮助我们继续服侍社区，愿主加倍祝福你。' },
+      classCancel: { title: '停课通知', body: '家长您好：因应安排，「{event}」（{date} {time}）将会停课，补堂安排稍后通知。不便之处，敬请原谅。— {org}' },
+      classMove: { title: '调堂通知', body: '家长您好：「{event}」课堂调动至 {date} {time}，地点 {venue}。如未能出席请回复我们。— {org}' },
+      parentNotice: { title: '家长通知', body: '家长您好：有关「{event}」（{date} {time}，{venue}），请留意以下安排。如有查询请联络中心。— {org}' },
+      activityCancel: { title: '活动取消通知', body: '「{event}」（{date} {time}，{venue}）将会取消，退款／改期安排稍后通知。不便之处，敬请原谅。— {org}' },
       weather: { title: '恶劣天气安排', body: '因应恶劣天气，「{event}」（{date} {time}，{venue}）安排可能更改。请留意最新通知，出门前先确认，安全至上。' }
     },
     'en': {
@@ -925,6 +1077,10 @@
       event: { title: '{event} invitation', body: 'You are invited to "{event}"!\nDate: {date} {time}\nVenue: {venue}\nPlaces are limited — reply to register.' },
       volunteer: { title: 'Volunteers needed', body: '"{event}" needs volunteers.\nDate: {date} {time}\nVenue: {venue}\nReply if you can help — thank you for serving!' },
       thanksGiving: { title: 'Thank you for your giving', body: 'Thank you for supporting {org}. Your giving helps us keep serving our community. May God bless you richly.' },
+      classCancel: { title: 'Class cancellation', body: 'Dear parents: "{event}" ({date} {time}) is cancelled. Make-up arrangements will follow. Sorry for the inconvenience. — {org}' },
+      classMove: { title: 'Class rescheduled', body: 'Dear parents: "{event}" moves to {date} {time} at {venue}. Please reply if you cannot attend. — {org}' },
+      parentNotice: { title: 'Parent notice', body: 'Dear parents: regarding "{event}" ({date} {time}, {venue}), please note the following arrangements. Contact the centre with any questions. — {org}' },
+      activityCancel: { title: 'Activity cancelled', body: '"{event}" ({date} {time}, {venue}) is cancelled. Refund/reschedule details will follow. Sorry for the inconvenience. — {org}' },
       weather: { title: 'Severe weather arrangement', body: 'Due to severe weather, "{event}" ({date} {time}, {venue}) may be changed. Please check for updates before heading out — stay safe.' }
     }
   };
@@ -935,6 +1091,1108 @@
     });
   }
 
+
+  /* ---- v1.3.0 true QR Code encoder (zero dependency, byte mode, EC level M,
+     versions 1-10). Implemented from the QR specification: GF(256) Reed-Solomon,
+     block interleaving, mask penalty evaluation, BCH format/version info.
+     Payloads are short codes (asset/member); no external API, nothing uploaded. ---- */
+  var QR_M_TABLE = [ /* [totalCodewords, ecPerBlock, [[blocks,dataPerBlock],...]] */
+    null,
+    [26, 10, [[1, 16]]], [44, 16, [[1, 28]]], [70, 26, [[1, 44]]],
+    [100, 18, [[2, 32]]], [134, 24, [[2, 43]]], [172, 16, [[4, 27]]],
+    [196, 18, [[4, 31]]], [242, 22, [[2, 38], [2, 39]]],
+    [292, 22, [[3, 36], [2, 37]]], [346, 26, [[4, 43], [1, 44]]]
+  ];
+  var QR_ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
+    [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+  var QR_REMAINDER = [0, 0, 7, 7, 7, 7, 7, 0, 0, 0, 0];
+  var GF_EXP = [], GF_LOG = [];
+  (function () {
+    var x = 1, i;
+    for (i = 0; i < 255; i++) {
+      GF_EXP[i] = x; GF_LOG[x] = i;
+      x <<= 1; if (x & 0x100) x ^= 0x11d;
+    }
+    for (i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+  })();
+  function gfMul(a, b) { return (a && b) ? GF_EXP[GF_LOG[a] + GF_LOG[b]] : 0; }
+  function rsGenerator(deg) {
+    var poly = [1], i, j;
+    for (i = 0; i < deg; i++) {
+      var next = new Array(poly.length + 1).fill(0);
+      for (j = 0; j < poly.length; j++) {
+        next[j] ^= gfMul(poly[j], GF_EXP[i]);
+        next[j + 1] ^= poly[j];
+      }
+      poly = next;
+    }
+    return poly; /* coefficients low->high, leading coeff last = 1 */
+  }
+  function rsEncode(data, ecLen) {
+    var gen = rsGenerator(ecLen), res = new Array(ecLen).fill(0), i, j;
+    for (i = 0; i < data.length; i++) {
+      var factor = data[i] ^ res[ecLen - 1];
+      for (j = ecLen - 1; j > 0; j--) res[j] = res[j - 1] ^ gfMul(gen[j], factor);
+      res[0] = gfMul(gen[0], factor);
+    }
+    var out = [];
+    for (i = ecLen - 1; i >= 0; i--) out.push(res[i]);
+    return out;
+  }
+  function utf8Bytes(str) {
+    var bytes = [], s = String(str == null ? '' : str), i, c;
+    for (i = 0; i < s.length; i++) {
+      c = s.codePointAt(i);
+      if (c > 0xffff) i++;
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+    return bytes;
+  }
+  function qrDataCodewords(bytes, version) {
+    var spec = QR_M_TABLE[version];
+    var dataTotal = spec[2].reduce(function (a, g) { return a + g[0] * g[1]; }, 0);
+    var bits = [];
+    function push(val, len) { for (var i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
+    push(0x4, 4); /* byte mode */
+    push(bytes.length, version >= 10 ? 16 : 8);
+    bytes.forEach(function (b) { push(b, 8); });
+    var capBits = dataTotal * 8;
+    if (bits.length > capBits) return null;
+    var term = Math.min(4, capBits - bits.length), i;
+    for (i = 0; i < term; i++) bits.push(0);
+    while (bits.length % 8) bits.push(0);
+    var out = [];
+    for (i = 0; i < bits.length; i += 8) {
+      var v = 0;
+      for (var j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
+      out.push(v);
+    }
+    var pads = [0xec, 0x11], p = 0;
+    while (out.length < dataTotal) out.push(pads[p++ % 2]);
+    return out;
+  }
+  function qrInterleave(data, version) {
+    var spec = QR_M_TABLE[version], ecLen = spec[1], blocks = [], pos = 0;
+    spec[2].forEach(function (g) {
+      for (var i = 0; i < g[0]; i++) {
+        var block = data.slice(pos, pos + g[1]); pos += g[1];
+        blocks.push({ data: block, ec: rsEncode(block, ecLen) });
+      }
+    });
+    var out = [], maxLen = Math.max.apply(null, blocks.map(function (b) { return b.data.length; })), i;
+    for (i = 0; i < maxLen; i++) blocks.forEach(function (b) { if (i < b.data.length) out.push(b.data[i]); });
+    for (i = 0; i < ecLen; i++) blocks.forEach(function (b) { out.push(b.ec[i]); });
+    return out;
+  }
+  function qrFormatBits(mask) {
+    var data = mask; /* EC level M indicator = 00, so data = 00mmm */
+    var rem = data, i;
+    for (i = 0; i < 10; i++) rem = (rem << 1) ^ (((rem >>> 9) & 1) ? 0x537 : 0);
+    return ((data << 10) | (rem & 0x3ff)) ^ 0x5412;
+  }
+  function qrVersionBits(version) {
+    var rem = version, i;
+    for (i = 0; i < 12; i++) rem = (rem << 1) ^ (((rem >>> 11) & 1) ? 0x1f25 : 0);
+    return (version << 12) | (rem & 0xfff);
+  }
+  function qrMaskBit(mask, r, c) {
+    switch (mask) {
+      case 0: return (r + c) % 2 === 0;
+      case 1: return r % 2 === 0;
+      case 2: return c % 3 === 0;
+      case 3: return (r + c) % 3 === 0;
+      case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+      case 5: { var p = r * c; return p % 2 + p % 3 === 0; }
+      case 6: { var q = r * c; return (q % 2 + q % 3) % 2 === 0; }
+      default: return ((r + c) % 2 + (r * c) % 3) % 2 === 0;
+    }
+  }
+  function qrBuildMatrix(codewords, version, mask) {
+    var size = version * 4 + 17, r, c, i;
+    var mod = [], fn = [];
+    for (r = 0; r < size; r++) { mod.push(new Array(size).fill(0)); fn.push(new Array(size).fill(false)); }
+    function set(rr, cc, v) {
+      if (rr >= 0 && rr < size && cc >= 0 && cc < size) { mod[rr][cc] = v; fn[rr][cc] = true; }
+    }
+    /* timing */
+    for (i = 0; i < size; i++) { set(6, i, i % 2 === 0 ? 1 : 0); set(i, 6, i % 2 === 0 ? 1 : 0); }
+    /* finders + separators */
+    [[0, 0], [0, size - 7], [size - 7, 0]].forEach(function (origin) {
+      for (var dr = -1; dr <= 7; dr++) for (var dc = -1; dc <= 7; dc++) {
+        var rr = origin[0] + dr, cc = origin[1] + dc;
+        var inside = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        var dark = inside && (dr === 0 || dr === 6 || dc === 0 || dc === 6 ||
+          (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+        set(rr, cc, dark ? 1 : 0);
+      }
+    });
+    /* alignment patterns */
+    var centers = QR_ALIGN[version];
+    centers.forEach(function (cr) {
+      centers.forEach(function (cc) {
+        if ((cr === 6 && cc === 6) || (cr === 6 && cc === size - 7) ||
+            (cr === size - 7 && cc === 6)) return;
+        for (var dr = -2; dr <= 2; dr++) for (var dc = -2; dc <= 2; dc++) {
+          set(cr + dr, cc + dc,
+            (Math.max(Math.abs(dr), Math.abs(dc)) !== 1) ? 1 : 0);
+        }
+      });
+    });
+    /* reserve format info areas (filled later) */
+    for (i = 0; i < 9; i++) { if (!fn[8][i]) set(8, i, 0); if (!fn[i][8]) set(i, 8, 0); }
+    for (i = 0; i < 8; i++) { set(8, size - 1 - i, 0); set(size - 1 - i, 8, 0); }
+    set(size - 8, 8, 1); /* dark module */
+    /* version info areas */
+    if (version >= 7) {
+      for (r = 0; r < 6; r++) for (c = 0; c < 3; c++) {
+        set(r, size - 11 + c, 0); set(size - 11 + c, r, 0);
+      }
+    }
+    /* data placement zigzag */
+    var bits = [];
+    codewords.forEach(function (cw) { for (var k = 7; k >= 0; k--) bits.push((cw >>> k) & 1); });
+    for (i = 0; i < QR_REMAINDER[version]; i++) bits.push(0);
+    var idx = 0, upward = true;
+    for (c = size - 1; c >= 1; c -= 2) {
+      if (c === 6) c = 5;
+      for (var n = 0; n < size; n++) {
+        r = upward ? size - 1 - n : n;
+        for (var dc2 = 0; dc2 < 2; dc2++) {
+          var col = c - dc2;
+          if (!fn[r][col]) {
+            var bit = idx < bits.length ? bits[idx++] : 0;
+            if (qrMaskBit(mask, r, col)) bit ^= 1;
+            mod[r][col] = bit;
+          }
+        }
+      }
+      upward = !upward;
+    }
+    /* format info */
+    var fmt = qrFormatBits(mask);
+    function fbit(k) { return (fmt >>> k) & 1; }
+    var posA = [[8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+      [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]];
+    for (i = 0; i < 15; i++) mod[posA[i][0]][posA[i][1]] = fbit(14 - i);
+    for (i = 0; i < 8; i++) mod[8][size - 1 - i] = fbit(14 - i);
+    for (i = 0; i < 7; i++) mod[size - 7 + i][8] = fbit(6 - i);
+    mod[size - 8][8] = 1;
+    /* version info */
+    if (version >= 7) {
+      var vb = qrVersionBits(version);
+      for (i = 0; i < 18; i++) {
+        var bit2 = (vb >>> i) & 1;
+        mod[Math.floor(i / 3)][size - 11 + (i % 3)] = bit2;
+        mod[size - 11 + (i % 3)][Math.floor(i / 3)] = bit2;
+      }
+    }
+    return mod;
+  }
+  function qrPenalty(mod) {
+    var size = mod.length, score = 0, r, c, i;
+    /* rule 1: runs of >=5 same colour in rows/columns */
+    function runPenalty(line) {
+      var s = 0, run = 1;
+      for (var k = 1; k <= line.length; k++) {
+        if (k < line.length && line[k] === line[k - 1]) run++;
+        else { if (run >= 5) s += 3 + (run - 5); run = 1; }
+      }
+      return s;
+    }
+    for (r = 0; r < size; r++) score += runPenalty(mod[r]);
+    for (c = 0; c < size; c++) {
+      var col = [];
+      for (r = 0; r < size; r++) col.push(mod[r][c]);
+      score += runPenalty(col);
+    }
+    /* rule 2: 2x2 blocks */
+    for (r = 0; r < size - 1; r++) for (c = 0; c < size - 1; c++) {
+      var v = mod[r][c];
+      if (v === mod[r][c + 1] && v === mod[r + 1][c] && v === mod[r + 1][c + 1]) score += 3;
+    }
+    /* rule 3: finder-like patterns */
+    var patA = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0];
+    var patB = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+    function patPenalty(line) {
+      var s = 0;
+      for (var k = 0; k + 11 <= line.length; k++) {
+        var a = true, b = true;
+        for (var j = 0; j < 11; j++) {
+          if (line[k + j] !== patA[j]) a = false;
+          if (line[k + j] !== patB[j]) b = false;
+        }
+        if (a || b) s += 40;
+      }
+      return s;
+    }
+    for (r = 0; r < size; r++) score += patPenalty(mod[r]);
+    for (c = 0; c < size; c++) {
+      var col2 = [];
+      for (r = 0; r < size; r++) col2.push(mod[r][c]);
+      score += patPenalty(col2);
+    }
+    /* rule 4: dark ratio */
+    var dark = 0;
+    mod.forEach(function (row) { row.forEach(function (v) { dark += v; }); });
+    var ratio = dark * 100 / (size * size);
+    score += Math.floor(Math.abs(ratio - 50) / 5) * 10;
+    return score;
+  }
+  /* Returns {version, size, mask, modules: [[0/1]], text} or null if too long. */
+  function qrEncode(text) {
+    var bytes = utf8Bytes(text), version, data = null;
+    for (version = 1; version <= 10; version++) {
+      data = qrDataCodewords(bytes, version);
+      if (data) break;
+    }
+    if (!data) return null;
+    var codewords = qrInterleave(data, version), best = null, bestScore = Infinity, mask;
+    for (mask = 0; mask < 8; mask++) {
+      var mod = qrBuildMatrix(codewords, version, mask);
+      var score = qrPenalty(mod);
+      if (score < bestScore) { bestScore = score; best = { version: version, size: mod.length, mask: mask, modules: mod, text: String(text) }; }
+    }
+    return best;
+  }
+
+  /* ================= v1.3.0 asset management ================= */
+  var ASSET_CATEGORIES = ['audio', 'display', 'instrument', 'computer', 'furniture',
+    'kitchen', 'children', 'consumable', 'other'];
+  var ASSET_STATUSES = ['available', 'borrowed', 'maintenance', 'lost', 'retired'];
+  function assetCode(seq) {
+    var n = String(seq || 1);
+    while (n.length < 4) n = '0' + n;
+    return 'GS-A-' + n;
+  }
+  function nextAssetCode(state) {
+    if (!state.seq) state.seq = { member: 0, receipt: 0, asset: 0, claim: 0 };
+    state.seq.asset = (state.seq.asset || 0) + 1;
+    return assetCode(state.seq.asset);
+  }
+  function assetById(state, id) {
+    return (state.assets || []).find(function (a) { return a.id === id; });
+  }
+  function assetByCode(state, code) {
+    code = String(code || '').trim().toUpperCase();
+    return (state.assets || []).find(function (a) {
+      return (a.code || '').toUpperCase() === code;
+    });
+  }
+  function assetLocation(a) {
+    return [a.floor, a.location, a.cabinet].filter(Boolean).join(' / ');
+  }
+  function logAsset(state, actor, action, asset, detail) {
+    if (!state.assetAudit) state.assetAudit = [];
+    state.assetAudit.push({ id: uid('alog'), at: new Date().toISOString(),
+      actor: actor || '', action: action,
+      assetId: asset ? asset.id : '', code: asset ? (asset.code || '') : '',
+      detail: detail || '' });
+  }
+  function activeLoans(state, assetId) {
+    return (state.assetLoans || []).filter(function (l) {
+      return !l.returnedAt && (!assetId || l.assetId === assetId);
+    });
+  }
+  function loanedQty(state, assetId) {
+    return activeLoans(state, assetId).reduce(function (a, l) { return a + (num(l.qty) || 1); }, 0);
+  }
+  function assetAvailableQty(state, asset) {
+    if (!asset || ['maintenance', 'lost', 'retired'].indexOf(asset.status) >= 0) return 0;
+    return Math.max(0, (num(asset.quantity) || 1) - loanedQty(state, asset.id));
+  }
+  function syncAssetStatus(state, asset) {
+    if (['maintenance', 'lost', 'retired'].indexOf(asset.status) >= 0) return;
+    asset.status = loanedQty(state, asset.id) > 0 ? 'borrowed' : 'available';
+  }
+  function borrowAsset(state, assetId, opts) {
+    opts = opts || {};
+    var asset = assetById(state, assetId);
+    if (!asset) return { ok: false, error: 'asset-not-found' };
+    if (!String(opts.borrower || '').trim()) return { ok: false, error: 'borrower-required' };
+    var qty = Math.max(1, Math.floor(num(opts.qty) || 1));
+    if (assetAvailableQty(state, asset) < qty)
+      return { ok: false, error: 'not-available', available: assetAvailableQty(state, asset) };
+    if (!state.assetLoans) state.assetLoans = [];
+    var loan = { id: uid('loan'), assetId: assetId, code: asset.code || '',
+      borrower: String(opts.borrower).trim(), memberId: opts.memberId || '',
+      eventId: opts.eventId || '', eventTitle: opts.eventTitle || '',
+      qty: qty, borrowedAt: opts.date || todayStr(),
+      dueDate: opts.dueDate || '', returnedAt: '', returnedBy: '',
+      kitId: opts.kitId || '', note: opts.note || '' };
+    state.assetLoans.push(loan);
+    syncAssetStatus(state, asset);
+    logAsset(state, opts.actor, 'borrow', asset,
+      loan.borrower + ' x' + qty + (loan.dueDate ? ' due ' + loan.dueDate : ''));
+    return { ok: true, loan: loan };
+  }
+  function returnAsset(state, loanId, opts) {
+    opts = opts || {};
+    var loan = (state.assetLoans || []).find(function (l) { return l.id === loanId; });
+    if (!loan) return { ok: false, error: 'loan-not-found' };
+    if (loan.returnedAt) return { ok: false, error: 'already-returned' };
+    loan.returnedAt = opts.date || todayStr();
+    loan.returnedBy = opts.returnedBy || opts.actor || '';
+    var asset = assetById(state, loan.assetId);
+    if (asset) {
+      syncAssetStatus(state, asset);
+      logAsset(state, opts.actor, 'return', asset, loan.borrower);
+    }
+    return { ok: true, loan: loan };
+  }
+  function overdueLoans(state, today) {
+    today = today || todayStr();
+    return activeLoans(state).filter(function (l) {
+      return l.dueDate && l.dueDate < today;
+    }).map(function (l) {
+      var a = parseDateStr(l.dueDate), b = parseDateStr(today);
+      return { loan: l, asset: assetById(state, l.assetId),
+        daysOverdue: (a && b) ? Math.round((b - a) / 86400000) : 0 };
+    }).sort(function (x, y) { return y.daysOverdue - x.daysOverdue; });
+  }
+  function addMaintenance(state, assetId, opts) {
+    opts = opts || {};
+    var asset = assetById(state, assetId);
+    if (!asset) return { ok: false, error: 'asset-not-found' };
+    if (!state.assetMaintenance) state.assetMaintenance = [];
+    var rec = { id: uid('maint'), assetId: assetId, code: asset.code || '',
+      date: opts.date || todayStr(), issue: opts.issue || '',
+      cost: round2(num(opts.cost)), vendor: opts.vendor || '',
+      done: !!opts.done, doneDate: opts.done ? (opts.doneDate || opts.date || todayStr()) : '',
+      note: opts.note || '' };
+    state.assetMaintenance.push(rec);
+    if (!rec.done && asset.status !== 'retired' && asset.status !== 'lost')
+      asset.status = 'maintenance';
+    logAsset(state, opts.actor, 'maintenance', asset, rec.issue);
+    return { ok: true, record: rec };
+  }
+  function completeMaintenance(state, recId, opts) {
+    opts = opts || {};
+    var rec = (state.assetMaintenance || []).find(function (m) { return m.id === recId; });
+    if (!rec) return { ok: false, error: 'not-found' };
+    rec.done = true;
+    rec.doneDate = opts.date || todayStr();
+    if (opts.cost != null) rec.cost = round2(num(opts.cost));
+    var asset = assetById(state, rec.assetId);
+    if (asset) {
+      var stillOpen = (state.assetMaintenance || []).some(function (m) {
+        return m.assetId === asset.id && !m.done;
+      });
+      if (!stillOpen && asset.status === 'maintenance') {
+        asset.status = 'available'; syncAssetStatus(state, asset);
+      }
+      logAsset(state, opts.actor, 'maintenance-done', asset, rec.issue);
+    }
+    return { ok: true, record: rec };
+  }
+  function borrowKit(state, kitId, opts) {
+    opts = opts || {};
+    var kit = (state.assetKits || []).find(function (k) { return k.id === kitId; });
+    if (!kit) return { ok: false, error: 'kit-not-found' };
+    if (!String(opts.borrower || '').trim()) return { ok: false, error: 'borrower-required' };
+    var missing = (kit.assetIds || []).filter(function (id) {
+      var a = assetById(state, id);
+      return !a || assetAvailableQty(state, a) < 1;
+    });
+    if (missing.length) return { ok: false, error: 'kit-incomplete', missing: missing };
+    var loans = [];
+    (kit.assetIds || []).forEach(function (id) {
+      var res = borrowAsset(state, id, { borrower: opts.borrower,
+        memberId: opts.memberId, eventId: opts.eventId,
+        eventTitle: opts.eventTitle, qty: 1, dueDate: opts.dueDate,
+        date: opts.date, kitId: kitId, actor: opts.actor,
+        note: (opts.note || '') + ' [' + kit.name + ']' });
+      if (res.ok) loans.push(res.loan);
+    });
+    logAsset(state, opts.actor, 'borrow-kit', null, kit.name + ' -> ' + opts.borrower);
+    return { ok: true, loans: loans, kit: kit };
+  }
+  function reservationConflicts(state, cand) {
+    var asset = assetById(state, cand.assetId);
+    if (!asset) return [{ type: 'asset-not-found' }];
+    var qty = Math.max(1, Math.floor(num(cand.qty) || 1));
+    var conflicts = [];
+    if (['maintenance', 'lost', 'retired'].indexOf(asset.status) >= 0)
+      conflicts.push({ type: 'asset-unavailable', status: asset.status });
+    var reserved = 0, overlaps = [];
+    (state.assetReservations || []).forEach(function (r) {
+      if (cand.id && r.id === cand.id) return;
+      if (r.assetId !== cand.assetId || r.date !== cand.date || r.status === 'cancelled') return;
+      var overlap = timeToMin(cand.time) < timeToMin(r.endTime || r.time) &&
+        timeToMin(r.time) < timeToMin(cand.endTime || cand.time);
+      if (overlap) {
+        reserved += (num(r.qty) || 1);
+        overlaps.push({ type: 'reservation-overlap', reservationId: r.id,
+          title: r.title || r.eventTitle || '', date: r.date,
+          time: r.time, endTime: r.endTime });
+      }
+    });
+    var capacity = num(asset.quantity) || 1;
+    if (reserved + qty > capacity) {
+      conflicts = conflicts.concat(overlaps);
+      conflicts.push({ type: 'over-capacity', reserved: reserved,
+        requested: qty, capacity: capacity });
+    }
+    return conflicts;
+  }
+  function addReservation(state, opts) {
+    opts = opts || {};
+    var conflicts = reservationConflicts(state, opts);
+    if (conflicts.length && !opts.force)
+      return { ok: false, error: 'conflict', conflicts: conflicts };
+    if (!state.assetReservations) state.assetReservations = [];
+    var rec = { id: uid('resv'), assetId: opts.assetId,
+      code: (assetById(state, opts.assetId) || {}).code || '',
+      eventId: opts.eventId || '', title: opts.title || opts.eventTitle || '',
+      date: opts.date || todayStr(), time: opts.time || '09:00',
+      endTime: opts.endTime || opts.time || '10:00',
+      qty: Math.max(1, Math.floor(num(opts.qty) || 1)),
+      requestedBy: opts.requestedBy || '', status: 'confirmed',
+      note: opts.note || '' };
+    state.assetReservations.push(rec);
+    logAsset(state, opts.actor, 'reserve', assetById(state, opts.assetId),
+      rec.title + ' ' + rec.date + ' ' + rec.time);
+    return { ok: true, reservation: rec, conflicts: conflicts };
+  }
+  function assetDepreciation(asset, today) {
+    var cost = round2(num(asset.purchasePrice) * (num(asset.quantity) || 1));
+    var salvage = round2(num(asset.salvageValue));
+    var life = num(asset.usefulLifeYears);
+    var start = parseDateStr(asset.purchaseDate);
+    var now = parseDateStr(today || todayStr());
+    if (!cost || !life || !start || !now)
+      return { cost: cost, currentValue: cost, accumulated: 0, ageYears: 0, estimable: false };
+    var ageYears = Math.max(0, (now - start) / (365.25 * 86400000));
+    var annual = Math.max(0, (cost - salvage) / life);
+    var accumulated = Math.min(Math.max(0, cost - salvage), annual * ageYears);
+    return { cost: cost, salvage: salvage, lifeYears: life,
+      ageYears: round2(ageYears), annual: round2(annual),
+      accumulated: round2(accumulated),
+      currentValue: round2(cost - accumulated), estimable: true };
+  }
+  function lowStockAssets(state) {
+    return (state.assets || []).filter(function (a) {
+      return a.isConsumable && num(a.minQty) > 0 &&
+        (num(a.quantity) || 0) <= num(a.minQty) && a.status !== 'retired';
+    });
+  }
+  function adjustAssetQty(state, assetId, delta, opts) {
+    opts = opts || {};
+    var asset = assetById(state, assetId);
+    if (!asset) return { ok: false, error: 'asset-not-found' };
+    asset.quantity = Math.max(0, (num(asset.quantity) || 0) + Math.floor(num(delta)));
+    logAsset(state, opts.actor, delta < 0 ? 'consume' : 'restock', asset,
+      (delta > 0 ? '+' : '') + delta + ' -> ' + asset.quantity);
+    return { ok: true, asset: asset, low: lowStockAssets(state).indexOf(asset) >= 0 };
+  }
+  function batchUpdateAssets(state, ids, patch, actor) {
+    var allowed = ['floor', 'location', 'cabinet', 'custodian', 'category', 'status'];
+    var changed = 0;
+    (ids || []).forEach(function (id) {
+      var a = assetById(state, id);
+      if (!a) return;
+      allowed.forEach(function (k) {
+        if (patch && patch[k] != null && patch[k] !== '') a[k] = patch[k];
+      });
+      logAsset(state, actor, 'batch-update', a, JSON.stringify(patch || {}));
+      changed++;
+    });
+    return { ok: true, changed: changed };
+  }
+  function assetAlerts(state, today) {
+    today = today || todayStr();
+    var soon = addDays(today, 30);
+    return {
+      overdue: overdueLoans(state, today),
+      warrantyExpired: (state.assets || []).filter(function (a) {
+        return a.warrantyUntil && a.warrantyUntil < today && a.status !== 'retired';
+      }),
+      warrantySoon: (state.assets || []).filter(function (a) {
+        return a.warrantyUntil && a.warrantyUntil >= today &&
+          a.warrantyUntil <= soon && a.status !== 'retired';
+      }),
+      maintenanceOpen: (state.assetMaintenance || []).filter(function (m) { return !m.done; }),
+      lowStock: lowStockAssets(state),
+      lost: (state.assets || []).filter(function (a) { return a.status === 'lost'; })
+    };
+  }
+  function assetHealth(state, today) {
+    var alerts = assetAlerts(state, today);
+    var total = (state.assets || []).filter(function (a) { return a.status !== 'retired'; }).length;
+    if (!total) return { score: 100, grade: 'good', total: 0, alerts: alerts, deductions: {} };
+    var ded = {
+      overdue: Math.min(30, alerts.overdue.length * 10),
+      maintenance: Math.min(20, alerts.maintenanceOpen.length * 5),
+      warranty: Math.min(15, alerts.warrantyExpired.length * 5),
+      lowStock: Math.min(10, alerts.lowStock.length * 3),
+      lost: Math.min(25, alerts.lost.length * 15)
+    };
+    var score = Math.max(0, 100 - Object.keys(ded).reduce(function (a, k) { return a + ded[k]; }, 0));
+    return { score: score, total: total, alerts: alerts, deductions: ded,
+      grade: score >= 85 ? 'good' : score >= 60 ? 'fair' : 'attention' };
+  }
+  function startStocktake(state, opts) {
+    opts = opts || {};
+    if (!state.stocktakes) state.stocktakes = [];
+    var expected = (state.assets || []).filter(function (a) {
+      return a.status !== 'retired' && (!opts.location || a.location === opts.location);
+    }).map(function (a) { return a.id; });
+    var session = { id: uid('stock'), date: opts.date || todayStr(),
+      location: opts.location || '', expectedIds: expected,
+      checked: [], unexpectedCodes: [], status: 'open',
+      startedBy: opts.actor || '', finishedAt: '' };
+    state.stocktakes.push(session);
+    logAsset(state, opts.actor, 'stocktake-start', null,
+      expected.length + ' expected' + (opts.location ? ' @ ' + opts.location : ''));
+    return { ok: true, session: session };
+  }
+  function markStocktake(state, sessionId, codeOrId, observedLocation, actor) {
+    var session = (state.stocktakes || []).find(function (s) { return s.id === sessionId; });
+    if (!session) return { ok: false, error: 'session-not-found' };
+    if (session.status !== 'open') return { ok: false, error: 'session-closed' };
+    var asset = assetById(state, codeOrId) || assetByCode(state, codeOrId);
+    if (!asset) {
+      var code = String(codeOrId || '').trim().toUpperCase();
+      if (code && session.unexpectedCodes.indexOf(code) < 0)
+        session.unexpectedCodes.push(code);
+      return { ok: false, error: 'unexpected-code', code: code };
+    }
+    var existing = session.checked.find(function (c) { return c.assetId === asset.id; });
+    if (!existing) {
+      session.checked.push({ assetId: asset.id, code: asset.code || '',
+        at: new Date().toISOString(),
+        observedLocation: observedLocation || asset.location || '' });
+    } else if (observedLocation) existing.observedLocation = observedLocation;
+    logAsset(state, actor, 'stocktake-check', asset, observedLocation || '');
+    return { ok: true, asset: asset, already: !!existing };
+  }
+  function stocktakeReport(state, sessionId) {
+    var session = (state.stocktakes || []).find(function (s) { return s.id === sessionId; });
+    if (!session) return null;
+    var checkedIds = session.checked.map(function (c) { return c.assetId; });
+    var missing = session.expectedIds.filter(function (id) {
+      return checkedIds.indexOf(id) < 0;
+    }).map(function (id) { return assetById(state, id); }).filter(Boolean);
+    var extra = session.checked.filter(function (c) {
+      return session.expectedIds.indexOf(c.assetId) < 0;
+    }).map(function (c) { return assetById(state, c.assetId); }).filter(Boolean);
+    var misplaced = session.checked.filter(function (c) {
+      var a = assetById(state, c.assetId);
+      return a && c.observedLocation && a.location && c.observedLocation !== a.location;
+    }).map(function (c) {
+      var a = assetById(state, c.assetId);
+      return { asset: a, recorded: a.location, observed: c.observedLocation };
+    });
+    return { session: session, expected: session.expectedIds.length,
+      checked: session.checked.length, missing: missing, extra: extra,
+      misplaced: misplaced, unexpectedCodes: session.unexpectedCodes.slice(),
+      complete: missing.length === 0 };
+  }
+  function finishStocktake(state, sessionId, actor) {
+    var session = (state.stocktakes || []).find(function (s) { return s.id === sessionId; });
+    if (!session) return { ok: false, error: 'session-not-found' };
+    session.status = 'done';
+    session.finishedAt = new Date().toISOString();
+    var report = stocktakeReport(state, sessionId);
+    logAsset(state, actor, 'stocktake-finish', null,
+      report.checked + '/' + report.expected + ' missing ' + report.missing.length);
+    return { ok: true, report: report };
+  }
+  function assetsFromCSV(text, startSeq) {
+    var rows = parseCSV(text);
+    if (!rows.length) return { assets: [], skipped: 0, seq: startSeq || 0 };
+    var head = rows[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    var hasHeader = head.some(function (h) {
+      return ['name', '名稱', '名称', 'code', '編號', '编号'].indexOf(h) >= 0;
+    });
+    var idx = { code: -1, name: 0, category: 1, floor: -1, location: 2, cabinet: -1,
+      custodian: 3, quantity: 4, status: -1, purchaseDate: -1, purchasePrice: -1,
+      warrantyUntil: -1, serial: -1, note: -1 };
+    if (hasHeader) {
+      var map = { code: ['code', '編號', '编号'], name: ['name', '名稱', '名称'],
+        category: ['category', '分類', '分类'], floor: ['floor', '樓層', '楼层'],
+        location: ['location', '地點', '地点', '房間', '房间', '存放地點'],
+        cabinet: ['cabinet', '櫃', '柜'], custodian: ['custodian', '保管人'],
+        quantity: ['quantity', 'qty', '數量', '数量'], status: ['status', '狀態', '状态'],
+        purchaseDate: ['purchasedate', '購入日期', '购入日期'],
+        purchasePrice: ['purchaseprice', 'price', '購入價', '购入价', '價錢', '价钱'],
+        warrantyUntil: ['warrantyuntil', '保養到期', '保养到期'],
+        serial: ['serial', '序號', '序号'], note: ['note', '備註', '备注'] };
+      head.forEach(function (h, i) {
+        Object.keys(map).forEach(function (k) {
+          if (map[k].indexOf(h) >= 0) idx[k] = i;
+        });
+      });
+      rows = rows.slice(1);
+    }
+    var assets = [], skipped = 0, seq = startSeq || 0;
+    rows.forEach(function (r) {
+      var name = String(r[idx.name] || '').trim().replace(/^'/, '');
+      if (!name) { skipped++; return; }
+      var code = idx.code >= 0 ? String(r[idx.code] || '').trim().toUpperCase() : '';
+      var m = /GS-A-(\d+)/.exec(code);
+      if (m) seq = Math.max(seq, +m[1]); else { seq++; code = assetCode(seq); }
+      var cat = idx.category >= 0 ? String(r[idx.category] || '').trim() : '';
+      var status = idx.status >= 0 ? String(r[idx.status] || '').trim() : '';
+      assets.push({ id: uid('asset'), code: code, name: name,
+        category: ASSET_CATEGORIES.indexOf(cat) >= 0 ? cat : 'other',
+        floor: idx.floor >= 0 ? String(r[idx.floor] || '').trim() : '',
+        location: idx.location >= 0 ? String(r[idx.location] || '').trim() : '',
+        cabinet: idx.cabinet >= 0 ? String(r[idx.cabinet] || '').trim() : '',
+        custodian: idx.custodian >= 0 ? String(r[idx.custodian] || '').trim() : '',
+        quantity: Math.max(0, Math.floor(num(idx.quantity >= 0 ? r[idx.quantity] : 1)) || 1),
+        status: ASSET_STATUSES.indexOf(status) >= 0 ? status : 'available',
+        purchaseDate: idx.purchaseDate >= 0 ? String(r[idx.purchaseDate] || '').trim() : '',
+        purchasePrice: idx.purchasePrice >= 0 ? round2(num(r[idx.purchasePrice])) : 0,
+        warrantyUntil: idx.warrantyUntil >= 0 ? String(r[idx.warrantyUntil] || '').trim() : '',
+        serial: idx.serial >= 0 ? String(r[idx.serial] || '').trim() : '',
+        usefulLifeYears: 0, salvageValue: 0, isConsumable: cat === 'consumable',
+        minQty: 0, custom: {},
+        note: idx.note >= 0 ? String(r[idx.note] || '').trim() : '',
+        createdAt: new Date().toISOString() });
+    });
+    return { assets: assets, skipped: skipped, seq: seq };
+  }
+  function assetSummary(state, range, today) {
+    range = range || { from: '0000-01-01', to: '9999-12-31' };
+    today = today || todayStr();
+    var assets = state.assets || [];
+    var byCategory = {}, byLocation = {}, byStatus = {};
+    var totalCost = 0, totalValue = 0;
+    assets.forEach(function (a) {
+      var qty = num(a.quantity) || 0;
+      byCategory[a.category || 'other'] = (byCategory[a.category || 'other'] || 0) + qty;
+      var loc = assetLocation(a) || '-';
+      byLocation[loc] = (byLocation[loc] || 0) + qty;
+      byStatus[a.status || 'available'] = (byStatus[a.status || 'available'] || 0) + 1;
+      var dep = assetDepreciation(a, today);
+      totalCost += dep.cost; totalValue += dep.currentValue;
+    });
+    var maint = (state.assetMaintenance || []).filter(function (m) {
+      return inRange(m.date, range);
+    });
+    return { total: assets.length,
+      totalQty: assets.reduce(function (a, x) { return a + (num(x.quantity) || 0); }, 0),
+      available: assets.filter(function (a) { return assetAvailableQty(state, a) > 0; }).length,
+      borrowed: activeLoans(state).length,
+      overdue: overdueLoans(state, today),
+      maintenanceOpen: (state.assetMaintenance || []).filter(function (m) { return !m.done; }).length,
+      maintenanceCost: round2(maint.reduce(function (a, m) { return a + num(m.cost); }, 0)),
+      maintenanceRecords: maint,
+      loansInRange: (state.assetLoans || []).filter(function (l) {
+        return inRange(l.borrowedAt, range);
+      }),
+      byCategory: byCategory, byLocation: byLocation, byStatus: byStatus,
+      totalCost: round2(totalCost), currentValue: round2(totalValue),
+      health: assetHealth(state, today), lowStock: lowStockAssets(state) };
+  }
+
+  /* ================= v1.3.0 reimbursement ================= */
+  var CLAIM_CATEGORIES = ['supplies', 'transport', 'meals', 'venue', 'av',
+    'repair', 'stationery', 'other'];
+  var CLAIM_FLOW = ['draft', 'submitted', 'leaderApproved', 'financeChecked',
+    'approved', 'paid', 'completed'];
+  function claimNo(seq, year) {
+    var n = String(seq || 1);
+    while (n.length < 4) n = '0' + n;
+    return 'CLM-' + (year || new Date().getFullYear()) + '-' + n;
+  }
+  function nextClaimNo(state) {
+    if (!state.seq) state.seq = { member: 0, receipt: 0, asset: 0, claim: 0 };
+    state.seq.claim = (state.seq.claim || 0) + 1;
+    return claimNo(state.seq.claim);
+  }
+  function claimById(state, id) {
+    return (state.claims || []).find(function (c) { return c.id === id; });
+  }
+  function logClaim(claim, actor, action, detail) {
+    if (!claim.audit) claim.audit = [];
+    claim.audit.push({ at: new Date().toISOString(), actor: actor || '',
+      action: action, detail: detail || '' });
+  }
+  function duplicateClaimWarnings(state, cand) {
+    return (state.claims || []).filter(function (c) {
+      if (cand.id && c.id === cand.id) return false;
+      if (c.status === 'rejected') return false;
+      var sameReceipt = cand.receiptNo && c.receiptNo &&
+        String(c.receiptNo).trim().toLowerCase() ===
+        String(cand.receiptNo).trim().toLowerCase();
+      var sameCore = String(c.claimant || '').trim() === String(cand.claimant || '').trim() &&
+        round2(num(c.amount)) === round2(num(cand.amount)) && c.date === cand.date;
+      return sameReceipt || sameCore;
+    });
+  }
+  function budgetStatus(state, category, eventId, extraAmount) {
+    var budgets = (state.settings && state.settings.budgets) || {};
+    var key = eventId ? 'event:' + eventId : 'cat:' + category;
+    var limit = num(budgets[key]);
+    if (!limit) return { key: key, limit: 0, used: 0, pct: 0, over: false, hasBudget: false };
+    var used = (state.claims || []).filter(function (c) {
+      if (['rejected', 'draft'].indexOf(c.status) >= 0) return false;
+      return eventId ? c.eventId === eventId : c.category === category;
+    }).reduce(function (a, c) { return a + num(c.amount); }, 0);
+    used = round2(used + num(extraAmount));
+    return { key: key, limit: limit, used: used,
+      pct: Math.round(used / limit * 100), over: used > limit, hasBudget: true };
+  }
+  function advanceSettlement(claim) {
+    var advance = round2(num(claim.advanceAmount));
+    var amount = round2(num(claim.amount));
+    var diff = round2(amount - advance);
+    return { advance: advance, amount: amount, diff: diff,
+      direction: diff > 0 ? 'top-up' : diff < 0 ? 'refund' : 'settled' };
+  }
+  function transitionClaim(state, claimId, action, opts) {
+    opts = opts || {};
+    var claim = claimById(state, claimId);
+    if (!claim) return { ok: false, error: 'claim-not-found' };
+    var actor = String(opts.actor || '').trim();
+    if (!actor) return { ok: false, error: 'actor-required' };
+    var threshold = num(state.settings && state.settings.dualApprovalThreshold) || 500;
+    var needsDual = num(claim.amount) > threshold;
+    var isSelf = actor === String(claim.claimant || '').trim() ||
+      (opts.actorUserId && claim.claimantUserId &&
+       opts.actorUserId === claim.claimantUserId);
+    function go(next, detail) {
+      claim.status = next;
+      logClaim(claim, actor, action, detail || '');
+      return { ok: true, claim: claim };
+    }
+    if (action === 'submit') {
+      if (['draft', 'returned'].indexOf(claim.status) < 0)
+        return { ok: false, error: 'bad-state' };
+      if (!(num(claim.amount) > 0)) return { ok: false, error: 'bad-amount' };
+      claim.submittedAt = new Date().toISOString();
+      return go('submitted');
+    }
+    if (action === 'returnForInfo' || action === 'reject') {
+      if (['submitted', 'leaderApproved', 'financeChecked'].indexOf(claim.status) < 0)
+        return { ok: false, error: 'bad-state' };
+      if (!String(opts.reason || '').trim()) return { ok: false, error: 'reason-required' };
+      claim.decisionReason = String(opts.reason).trim();
+      return go(action === 'reject' ? 'rejected' : 'returned', claim.decisionReason);
+    }
+    if (isSelf && ['leaderApprove', 'financeCheck', 'approve', 'secondApprove'].indexOf(action) >= 0)
+      return { ok: false, error: 'self-approval' };
+    if (action === 'leaderApprove') {
+      if (claim.status !== 'submitted') return { ok: false, error: 'bad-state' };
+      claim.leaderBy = actor;
+      return go('leaderApproved');
+    }
+    if (action === 'financeCheck') {
+      if (claim.status !== 'leaderApproved') return { ok: false, error: 'bad-state' };
+      claim.financeBy = actor;
+      return go('financeChecked');
+    }
+    if (action === 'approve') {
+      if (claim.status !== 'financeChecked') return { ok: false, error: 'bad-state' };
+      claim.approvedBy = actor;
+      if (needsDual && !claim.secondApprovedBy) {
+        logClaim(claim, actor, 'approve-pending-second',
+          'amount over threshold ' + threshold);
+        return { ok: true, claim: claim, pendingSecond: true };
+      }
+      return go('approved');
+    }
+    if (action === 'secondApprove') {
+      if (claim.status !== 'financeChecked' || !claim.approvedBy)
+        return { ok: false, error: 'bad-state' };
+      if (actor === claim.approvedBy) return { ok: false, error: 'second-must-differ' };
+      claim.secondApprovedBy = actor;
+      return go('approved');
+    }
+    if (action === 'pay') {
+      if (claim.status !== 'approved') return { ok: false, error: 'bad-state' };
+      claim.paidBy = actor;
+      claim.paidDate = opts.date || todayStr();
+      claim.payMethod = opts.payMethod || claim.payMethod || '';
+      var settle = advanceSettlement(claim);
+      claim.settlement = settle;
+      return go('paid', settle.direction + ' ' + Math.abs(settle.diff));
+    }
+    if (action === 'complete') {
+      if (claim.status !== 'paid') return { ok: false, error: 'bad-state' };
+      return go('completed');
+    }
+    return { ok: false, error: 'unknown-action' };
+  }
+  function claimsSummary(state, range) {
+    range = range || { from: '0000-01-01', to: '9999-12-31' };
+    var list = (state.claims || []).filter(function (c) { return inRange(c.date, range); });
+    var byCategory = {}, byEvent = {}, byClaimant = {}, byStatus = {};
+    var total = 0, pendingApproval = 0, pendingApprovalAmt = 0,
+      pendingPayment = 0, pendingPaymentAmt = 0, paidAmt = 0;
+    list.forEach(function (c) {
+      var a = num(c.amount);
+      if (c.status !== 'rejected') total += a;
+      byCategory[c.category || 'other'] = round2((byCategory[c.category || 'other'] || 0) + a);
+      var evKey = c.eventTitle || c.eventId || '-';
+      byEvent[evKey] = round2((byEvent[evKey] || 0) + a);
+      byClaimant[c.claimant || '-'] = round2((byClaimant[c.claimant || '-'] || 0) + a);
+      byStatus[c.status] = (byStatus[c.status] || 0) + 1;
+      if (['submitted', 'leaderApproved', 'financeChecked'].indexOf(c.status) >= 0) {
+        pendingApproval++; pendingApprovalAmt += a;
+      }
+      if (c.status === 'approved') { pendingPayment++; pendingPaymentAmt += a; }
+      if (['paid', 'completed'].indexOf(c.status) >= 0) paidAmt += a;
+    });
+    return { list: list, count: list.length, total: round2(total),
+      byCategory: byCategory, byEvent: byEvent, byClaimant: byClaimant,
+      byStatus: byStatus, pendingApproval: pendingApproval,
+      pendingApprovalAmt: round2(pendingApprovalAmt),
+      pendingPayment: pendingPayment,
+      pendingPaymentAmt: round2(pendingPaymentAmt),
+      paidAmt: round2(paidAmt) };
+  }
+  function claimsAccountingRows(state, range, labels) {
+    labels = labels || {};
+    var rows = [['date', 'claim_no', 'claimant', 'category', 'event', 'description',
+      'receipt_no', 'amount', 'advance', 'settlement_diff', 'status',
+      'approved_by', 'paid_date', 'pay_method']];
+    claimsSummary(state, range).list.slice()
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; })
+      .forEach(function (c) {
+        var settle = advanceSettlement(c);
+        rows.push([c.date, c.claimNo || '', c.claimant || '',
+          (labels.categories && labels.categories[c.category]) || c.category || '',
+          c.eventTitle || '', c.purpose || '', c.receiptNo || '',
+          round2(num(c.amount)), settle.advance, settle.diff, c.status,
+          c.approvedBy || '', c.paidDate || '', c.payMethod || '']);
+      });
+    return rows;
+  }
+
+  /* ================= v1.3.0 local multi-user & permissions =================
+     Honest boundary: local profiles on one device. Someone who can edit
+     browser storage can bypass this; it is NOT a cloud account system. */
+  var PERM_MODULES = ['events', 'checkin', 'members', 'donations', 'claims',
+    'assets', 'notices', 'reports', 'settings', 'backup'];
+  var PERM_ACTIONS = ['view', 'edit', 'approve', 'export'];
+  function permSet(spec) {
+    /* spec: {module: 'veax' letters} v=view e=edit a=approve x=export */
+    var out = {};
+    PERM_MODULES.forEach(function (m) {
+      var s = (spec && spec[m]) || '';
+      out[m] = { view: s.indexOf('v') >= 0, edit: s.indexOf('e') >= 0,
+        approve: s.indexOf('a') >= 0, export: s.indexOf('x') >= 0 };
+    });
+    return out;
+  }
+  var ROLE_TEMPLATES = {
+    admin: { all: 'veax' },
+    pastor: { events: 'veax', checkin: 've', members: 'vx', donations: 'v',
+      claims: 'va', assets: 'vx', notices: 've', reports: 'vx',
+      settings: 'v', backup: 'vx' },
+    secretary: { events: 'veax', checkin: 've', members: 'vex', donations: 've',
+      claims: 've', assets: 'vex', notices: 've', reports: 'vx',
+      settings: 've', backup: 'vex' },
+    finance: { events: 'v', checkin: 'v', members: 'v', donations: 'veax',
+      claims: 'veax', assets: 'vx', notices: 'v', reports: 'vx',
+      settings: 'v', backup: 'vx' },
+    volunteerLead: { events: 've', checkin: 've', members: 'v', donations: '',
+      claims: 've', assets: 've', notices: 've', reports: 'v',
+      settings: '', backup: '' },
+    reception: { events: 'v', checkin: 've', members: 'v', donations: '',
+      claims: 've', assets: 've', notices: 'v', reports: '',
+      settings: '', backup: '' },
+    readonly: { events: 'v', checkin: 'v', members: 'v', donations: '',
+      claims: '', assets: 'v', notices: 'v', reports: 'v',
+      settings: '', backup: '' }
+  };
+  function rolePermissions(role) {
+    var tpl = ROLE_TEMPLATES[role] || ROLE_TEMPLATES.readonly;
+    if (tpl.all) {
+      var spec = {};
+      PERM_MODULES.forEach(function (m) { spec[m] = tpl.all; });
+      return permSet(spec);
+    }
+    return permSet(tpl);
+  }
+  function userCan(user, module, action) {
+    if (!user) return true; /* no local users configured = single-user mode */
+    if (user.disabled) return false;
+    if (user.role === 'admin') return true;
+    var perms = user.permissions || rolePermissions(user.role);
+    return !!(perms[module] && perms[module][action || 'view']);
+  }
+  function makeUser(name, role, pin) {
+    return { id: uid('user'), name: String(name || '').trim(),
+      role: ROLE_TEMPLATES[role] ? role : 'readonly',
+      permissions: rolePermissions(role),
+      pinHash: pin ? hashPin(pin) : '', disabled: false,
+      createdAt: new Date().toISOString(), lastLoginAt: '' };
+  }
+  function verifyUserPin(user, pin) {
+    if (!user || user.disabled) return false;
+    if (!user.pinHash) return true;
+    return hashPin(pin) === user.pinHash;
+  }
+  function logLogin(state, user, action) {
+    if (!state.loginAudit) state.loginAudit = [];
+    state.loginAudit.push({ id: uid('login'), at: new Date().toISOString(),
+      userId: user ? user.id : '', name: user ? user.name : '',
+      action: action || 'login' });
+    if (state.loginAudit.length > 500)
+      state.loginAudit = state.loginAudit.slice(-500);
+  }
+  /* Backup filename + history helpers (Drive/OneDrive/share flows in app.js) */
+  function backupFileName(dateStr, encrypted) {
+    return 'gathersteward-backup-' + (dateStr || todayStr()) +
+      '-v' + VERSION + (encrypted ? '.gsbak' : '.json');
+  }
+  function recordBackup(state, entry) {
+    if (!state.backupHistory) state.backupHistory = [];
+    state.backupHistory.push({ id: uid('bkp'), at: new Date().toISOString(),
+      destination: entry.destination || 'download',
+      fileName: entry.fileName || '', bytes: entry.bytes || 0,
+      encrypted: !!entry.encrypted, ok: entry.ok !== false,
+      detail: entry.detail || '' });
+    if (state.backupHistory.length > 100)
+      state.backupHistory = state.backupHistory.slice(-100);
+    if (entry.ok !== false && state.settings)
+      state.settings.lastBackupAt = new Date().toISOString();
+    return state.backupHistory[state.backupHistory.length - 1];
+  }
+
+  /* ================= v1.3.0 gentle pop-up system (pure logic) =================
+     Principles: never full-screen, never scary; reduced-motion / focus /
+     elder-friendly settings suppress auto pop-ups (bell only). */
+  function popupKey(item) { return item.kind + ':' + (item.refId || ''); }
+  function inQuietHours(settings, date) {
+    var q = settings && settings.quietHours;
+    if (!q || !q.enabled) return false;
+    date = date || new Date();
+    var mins = date.getHours() * 60 + date.getMinutes();
+    var from = timeToMin(q.from || '10:00'), to = timeToMin(q.to || '12:30');
+    var day = date.getDay();
+    if (q.days && q.days.length && q.days.indexOf(day) < 0) return false;
+    if (from <= to) return mins >= from && mins < to;
+    return mins >= from || mins < to;
+  }
+  /* items: [{kind, refId, module, title, body, actionLabel, view, severity}]
+     opts: {now, user, settings, seen:{key:ts}, snoozed:{key:untilTs},
+            dismissedToday:{key:dateStr}, today} */
+  function filterPopups(items, opts) {
+    opts = opts || {};
+    var now = opts.now || Date.now();
+    var today = opts.today || todayStr();
+    var settings = opts.settings || {};
+    var quiet = inQuietHours(settings, new Date(now));
+    var gentleOnly = !!(settings.reducedMotion || settings.focusMode ||
+      settings.gentlePopups === false);
+    var out = { show: [], bellOnly: [], suppressed: [] };
+    (items || []).forEach(function (item) {
+      var key = popupKey(item);
+      if (item.module && opts.user && !userCan(opts.user, item.module, 'view')) {
+        out.suppressed.push({ item: item, reason: 'permission' }); return;
+      }
+      if (opts.dismissedToday && opts.dismissedToday[key] === today) {
+        out.suppressed.push({ item: item, reason: 'dismissed-today' }); return;
+      }
+      if (opts.snoozed && opts.snoozed[key] && opts.snoozed[key] > now) {
+        out.bellOnly.push({ item: item, reason: 'snoozed' }); return;
+      }
+      if (opts.seen && opts.seen[key] &&
+          now - opts.seen[key] < 24 * 3600 * 1000 && item.severity !== 'important') {
+        out.bellOnly.push({ item: item, reason: 'seen-recently' }); return;
+      }
+      if (quiet || gentleOnly) {
+        out.bellOnly.push({ item: item, reason: quiet ? 'quiet-hours' : 'gentle-mode' });
+        return;
+      }
+      out.show.push(item);
+    });
+    return out;
+  }
+  function collectPopups(state, today) {
+    today = today || todayStr();
+    var items = [];
+    var bk = backupStatus(state, today);
+    if (bk.overdue) items.push({ kind: 'backup-overdue', refId: 'backup',
+      module: 'backup', severity: 'important', view: 'settings' });
+    var csum = claimsSummary(state, { from: '0000-01-01', to: '9999-12-31' });
+    if (csum.pendingApproval) items.push({ kind: 'claims-pending',
+      refId: String(csum.pendingApproval), module: 'claims',
+      severity: 'normal', view: 'claims', count: csum.pendingApproval });
+    (state.claims || []).filter(function (c) { return c.status === 'returned'; })
+      .slice(0, 3).forEach(function (c) {
+        items.push({ kind: 'claim-returned', refId: c.id, module: 'claims',
+          severity: 'important', view: 'claims', detail: c.claimNo || '' });
+      });
+    var alerts = assetAlerts(state, today);
+    alerts.overdue.slice(0, 5).forEach(function (o) {
+      items.push({ kind: 'asset-overdue', refId: o.loan.id, module: 'assets',
+        severity: 'important', view: 'assets',
+        detail: (o.asset ? o.asset.name : o.loan.code) + ' · ' + o.loan.borrower });
+    });
+    if (alerts.warrantySoon.length || alerts.warrantyExpired.length)
+      items.push({ kind: 'warranty', refId: 'warranty', module: 'assets',
+        severity: 'normal', view: 'assets',
+        count: alerts.warrantySoon.length + alerts.warrantyExpired.length });
+    if (alerts.lowStock.length)
+      items.push({ kind: 'low-stock', refId: 'lowstock', module: 'assets',
+        severity: 'normal', view: 'assets', count: alerts.lowStock.length });
+    var pendSwaps = (state.swapRequests || []).filter(function (w) {
+      return w.status === 'pending';
+    }).length;
+    if (pendSwaps) items.push({ kind: 'swap-pending', refId: String(pendSwaps),
+      module: 'events', severity: 'normal', view: 'volunteers', count: pendSwaps });
+    var waitlist = (state.registrations || []).filter(function (r) {
+      return r.status === 'waitlist';
+    }).length;
+    if (waitlist) items.push({ kind: 'waitlist', refId: String(waitlist),
+      module: 'events', severity: 'normal', view: 'events', count: waitlist });
+    var todayEvents = (state.events || []).filter(function (e) { return e.date === today; });
+    todayEvents.forEach(function (ev) {
+      var unverified = pickupList(state, ev.id).filter(function (x) {
+        return x.checkedIn && x.pickupStatus !== 'verified';
+      }).length;
+      if (unverified) items.push({ kind: 'pickup-unverified', refId: ev.id,
+        module: 'checkin', severity: 'important', view: 'checkin',
+        count: unverified, detail: ev.title });
+    });
+    var lastBackup = (state.backupHistory || []).slice(-1)[0];
+    if (lastBackup && !lastBackup.ok)
+      items.push({ kind: 'cloud-backup-failed', refId: lastBackup.id,
+        module: 'backup', severity: 'important', view: 'settings',
+        detail: lastBackup.destination });
+    return items;
+  }
+
+
+  /* ---- v1.3.0 org types: venue conflicts + fee charges (records only) ---- */
+  var ORG_TYPES = ['church', 'tutoring', 'activity', 'ngo', 'other'];
+  function venueConflicts(state, cand) {
+    if (!cand.venue) return [];
+    return (state.events || []).filter(function (e) {
+      if (cand.id && e.id === cand.id) return false;
+      if (e.date !== cand.date || !e.venue) return false;
+      if (String(e.venue).trim() !== String(cand.venue).trim()) return false;
+      return timeToMin(cand.time) < timeToMin(e.endTime || e.time) &&
+        timeToMin(e.time) < timeToMin(cand.endTime || cand.time);
+    });
+  }
+  function feeSummary(state, month) {
+    month = month || todayStr().slice(0, 7);
+    var charges = (state.feeCharges || []).filter(function (f) { return f.month === month; });
+    var rows = charges.map(function (f) {
+      var paid = (state.donations || []).filter(function (d) {
+        return String(d.date).slice(0, 7) === month &&
+          (d.memberId === f.memberId || d.donor === f.name);
+      }).reduce(function (a, d) { return a + num(d.amount); }, 0);
+      paid = round2(paid);
+      return { charge: f, name: f.name, amount: round2(num(f.amount)),
+        paid: paid, outstanding: round2(Math.max(0, num(f.amount) - paid)),
+        overdue: paid < num(f.amount) && f.dueDate && f.dueDate < todayStr() };
+    });
+    return { month: month, rows: rows,
+      totalCharged: round2(rows.reduce(function (a, r) { return a + r.amount; }, 0)),
+      totalPaid: round2(rows.reduce(function (a, r) { return a + r.paid; }, 0)),
+      totalOutstanding: round2(rows.reduce(function (a, r) { return a + r.outstanding; }, 0)),
+      arrearsCount: rows.filter(function (r) { return r.outstanding > 0; }).length };
+  }
 
   /* ---- AI helpers ---- */
   function guessProvider(key) {
@@ -961,7 +2219,12 @@
       volunteerShifts: state.shifts.length,
       volunteerVacancies: shiftVacancies(state, today).length,
       donationCountThisYear: don.count,
-      donationFunds: Object.keys(don.byFund).length
+      donationFunds: Object.keys(don.byFund).length,
+      assets: (state.assets || []).length,
+      assetsOnLoan: activeLoans(state).length,
+      claimsPending: (state.claims || []).filter(function (c) {
+        return ['submitted','leaderApproved','financeChecked','approved'].indexOf(c.status) >= 0;
+      }).length
     };
   }
   function hashPin(pin) {
@@ -1000,7 +2263,37 @@
     code39Bars: code39Bars, parseScannedCode: parseScannedCode,
     requestSwap: requestSwap, respondSwap: respondSwap, cancelSwap: cancelSwap,
     groupAttendance: groupAttendance, NOTICE_TEMPLATES: NOTICE_TEMPLATES,
-    fillTemplate: fillTemplate, COLLECTIONS: COLLECTIONS
+    fillTemplate: fillTemplate, COLLECTIONS: COLLECTIONS,
+    qrEncode: qrEncode, utf8Bytes: utf8Bytes,
+    ASSET_CATEGORIES: ASSET_CATEGORIES, ASSET_STATUSES: ASSET_STATUSES,
+    assetCode: assetCode, nextAssetCode: nextAssetCode,
+    assetById: assetById, assetByCode: assetByCode, assetLocation: assetLocation,
+    logAsset: logAsset, activeLoans: activeLoans, loanedQty: loanedQty,
+    assetAvailableQty: assetAvailableQty, borrowAsset: borrowAsset,
+    returnAsset: returnAsset, overdueLoans: overdueLoans,
+    addMaintenance: addMaintenance, completeMaintenance: completeMaintenance,
+    borrowKit: borrowKit, reservationConflicts: reservationConflicts,
+    addReservation: addReservation, assetDepreciation: assetDepreciation,
+    lowStockAssets: lowStockAssets, adjustAssetQty: adjustAssetQty,
+    batchUpdateAssets: batchUpdateAssets, assetAlerts: assetAlerts,
+    assetHealth: assetHealth, startStocktake: startStocktake,
+    markStocktake: markStocktake, stocktakeReport: stocktakeReport,
+    finishStocktake: finishStocktake, assetsFromCSV: assetsFromCSV,
+    assetSummary: assetSummary,
+    CLAIM_CATEGORIES: CLAIM_CATEGORIES, CLAIM_FLOW: CLAIM_FLOW,
+    claimNo: claimNo, nextClaimNo: nextClaimNo, claimById: claimById,
+    logClaim: logClaim, duplicateClaimWarnings: duplicateClaimWarnings,
+    budgetStatus: budgetStatus, advanceSettlement: advanceSettlement,
+    transitionClaim: transitionClaim, claimsSummary: claimsSummary,
+    claimsAccountingRows: claimsAccountingRows,
+    PERM_MODULES: PERM_MODULES, PERM_ACTIONS: PERM_ACTIONS,
+    ROLE_TEMPLATES: ROLE_TEMPLATES, rolePermissions: rolePermissions,
+    userCan: userCan, makeUser: makeUser, verifyUserPin: verifyUserPin,
+    logLogin: logLogin, backupFileName: backupFileName,
+    recordBackup: recordBackup,
+    popupKey: popupKey, inQuietHours: inQuietHours,
+    filterPopups: filterPopups, collectPopups: collectPopups,
+    ORG_TYPES: ORG_TYPES, venueConflicts: venueConflicts, feeSummary: feeSummary
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.GSCore = api;

@@ -124,7 +124,7 @@ ok(C.hashPin('1234').indexOf('1234') < 0, 'pin hash hides pin');
 
 
 /* ---- report centre v1.1.0 ---- */
-eq(C.VERSION, '1.2.0', 'version 1.2.0');
+eq(C.VERSION, '1.3.0', 'version 1.3.0');
 /* date range presets: 2026-12-19 is a Saturday */
 let rw = C.dateRange('week', '2026-12-19');
 eq(rw.from + '~' + rw.to, '2026-12-14~2026-12-20', 'week range Mon-Sun');
@@ -402,6 +402,241 @@ let csvFam = C.membersFromCSV('name,phone,group,family,pickup\n小朋友,9123,�
 eq(csvFam.members[0].family, '陳家', 'csv import family');
 eq(csvFam.members[0].pickupPersons, '媽媽', 'csv import pickup person');
 
+
+/* ---- v1.3.0 QR ---- */
+let qr1 = C.qrEncode('GS-A-0001');
+eq(qr1.version, 1, 'qr short payload v1');
+eq(qr1.size, 21, 'qr v1 size 21');
+eq(qr1.modules.length, 21, 'qr modules rows');
+ok(qr1.modules[0].slice(0, 7).join('') === '1111111', 'qr finder top row');
+ok(qr1.modules[0][7] === 0 && qr1.modules[7][0] === 0, 'qr separator');
+eq(C.qrEncode('GSMEMBER:GS-0001').version, 2, 'qr member payload v2');
+ok(C.qrEncode('中文資產標籤測試').version >= 1, 'qr utf8 payload');
+eq(C.qrEncode('A'.repeat(200)).version, 10, 'qr long payload v10');
+eq(C.qrEncode('A'.repeat(400)), null, 'qr oversize returns null');
+eq(C.parseScannedCode('GS-A-0123').kind, 'asset', 'scan asset code');
+eq(C.parseScannedCode('GSASSET:GS-A-0123').code, 'GS-A-0123', 'scan asset prefix');
+eq(C.parseScannedCode('GS-0001').kind, 'member', 'scan member code');
+eq(C.parseScannedCode('GSMEMBER:GS-0001').code, 'GS-0001', 'scan member prefix');
+
+/* ---- v1.3.0 assets ---- */
+let as = C.emptyState();
+as.assets.push({ id: 'a1', code: 'GS-A-0001', name: '音響', category: 'audio',
+  floor: '1樓', location: '禮堂', cabinet: 'A櫃', custodian: '阿強', quantity: 2,
+  status: 'available', purchaseDate: '2024-01-01', purchasePrice: 10000,
+  warrantyUntil: '2020-01-01', usefulLifeYears: 5, salvageValue: 0, custom: {} });
+as.assets.push({ id: 'a2', code: 'GS-A-0002', name: '電池', category: 'consumable',
+  location: '接待處', quantity: 5, status: 'available', isConsumable: true,
+  minQty: 10, purchasePrice: 5, custom: {} });
+as.seq.asset = 2;
+eq(C.nextAssetCode(as), 'GS-A-0003', 'next asset code');
+eq(C.assetLocation(as.assets[0]), '1樓 / 禮堂 / A櫃', 'asset location hierarchy');
+let loan1 = C.borrowAsset(as, 'a1', { borrower: '小明', qty: 1, dueDate: '2020-01-01', actor: '幹事' });
+ok(loan1.ok, 'borrow ok');
+eq(C.assetAvailableQty(as, as.assets[0]), 1, 'available qty after loan');
+ok(!C.borrowAsset(as, 'a1', { borrower: '', qty: 1 }).ok, 'borrow needs borrower');
+ok(!C.borrowAsset(as, 'a1', { borrower: 'x', qty: 99 }).ok, 'borrow over qty blocked');
+eq(C.overdueLoans(as, '2026-12-19').length, 1, 'overdue loan listed');
+ok(C.overdueLoans(as, '2026-12-19')[0].daysOverdue > 0, 'overdue days');
+ok(C.returnAsset(as, loan1.loan.id, { actor: '幹事' }).ok, 'return ok');
+eq(C.assetAvailableQty(as, as.assets[0]), 2, 'qty restored after return');
+ok(as.assetAudit.length >= 2, 'asset audit logged');
+let maint = C.addMaintenance(as, 'a1', { issue: '雜音', cost: 300, vendor: '維修公司', actor: '幹事' });
+eq(as.assets[0].status, 'maintenance', 'maintenance status');
+ok(C.completeMaintenance(as, maint.record.id, {}).ok, 'maintenance complete');
+eq(as.assets[0].status, 'available', 'status restored after maintenance');
+as.assetKits.push({ id: 'k1', name: '音響套裝', assetIds: ['a1', 'a2'] });
+let kitRes = C.borrowKit(as, 'k1', { borrower: '敬拜隊', dueDate: '2026-12-25' });
+ok(kitRes.ok && kitRes.loans.length === 2, 'kit borrow all');
+let kit2 = C.borrowKit(as, 'k1', { borrower: 'y' });
+ok(kit2.ok, 'kit second borrow while qty remains');
+ok(!C.borrowKit(as, 'k1', { borrower: 'x' }).ok, 'kit all-or-nothing blocked');
+kit2.loans.forEach(function (l) { C.returnAsset(as, l.id, {}); });
+kitRes.loans.forEach(function (l) { C.returnAsset(as, l.id, {}); });
+let resv = C.addReservation(as, { assetId: 'a1', title: '崇拜', date: '2026-12-20',
+  time: '09:00', endTime: '11:00', qty: 2 });
+ok(resv.ok, 'reservation ok');
+ok(C.reservationConflicts(as, { assetId: 'a1', date: '2026-12-20', time: '10:00', endTime: '12:00', qty: 1 }).length >= 1,
+  'reservation conflict detected');
+eq(C.reservationConflicts(as, { assetId: 'a1', date: '2026-12-20', time: '11:00', endTime: '12:00', qty: 1 }).length, 0,
+  'adjacent reservation no conflict');
+let dep = C.assetDepreciation(as.assets[0], '2026-01-01');
+ok(dep.currentValue < dep.cost && dep.currentValue >= 0, 'depreciation estimate');
+let adj = C.adjustAssetQty(as, 'a2', -1, {});
+ok(adj.ok && adj.low, 'consumable low stock flag');
+let alerts = C.assetAlerts(as, '2026-12-19');
+ok(alerts.lowStock.length === 1, 'low stock alert');
+ok(alerts.warrantyExpired.length === 1, 'warranty expired alert');
+let health = C.assetHealth(as, '2026-12-19');
+ok(health.score < 100 && health.score >= 0, 'health score range');
+let batch = C.batchUpdateAssets(as, ['a1', 'a2'], { location: '儲物室' }, '幹事');
+eq(batch.changed, 2, 'batch update count');
+let stock = C.startStocktake(as, { actor: '幹事' });
+ok(stock.ok, 'stocktake start');
+ok(C.markStocktake(as, stock.session.id, 'GS-A-0001', '副堂').ok, 'stocktake mark');
+let srep = C.stocktakeReport(as, stock.session.id);
+eq(srep.missing.length, 1, 'stocktake missing');
+eq(srep.misplaced.length, 1, 'stocktake misplaced');
+C.markStocktake(as, stock.session.id, 'GS-A-9999', '');
+eq(C.stocktakeReport(as, stock.session.id).unexpectedCodes.length, 1, 'stocktake unexpected');
+ok(C.finishStocktake(as, stock.session.id, '幹事').ok, 'stocktake finish');
+let acsv = C.assetsFromCSV('name,category,location,quantity\n投影機,display,副堂,1\n=cmd,other,,2', 2);
+eq(acsv.assets.length, 2, 'asset csv import');
+eq(acsv.assets[0].code, 'GS-A-0003', 'asset csv code assigned');
+ok(C.toCSV([['=HYPERLINK("x")']]).indexOf("'=") >= 0, 'csv formula injection guarded');
+let asSum = C.assetSummary(as, '2026-12-19');
+eq(asSum.total, 2, 'asset summary total');
+
+/* ---- v1.3.0 claims ---- */
+let cs = C.emptyState();
+cs.settings.dualApprovalThreshold = 500;
+cs.claims.push({ id: 'c1', claimNo: 'CL-0001', claimant: '小明', date: '2026-12-19',
+  category: 'supplies', amount: 800, purpose: '物資', receiptNo: 'R1',
+  payMethod: 'advance', advanceAmount: 1000, status: 'draft', audit: [] });
+ok(!C.transitionClaim(cs, 'c1', 'approve', { actor: '部長' }).ok, 'cannot skip flow');
+ok(C.transitionClaim(cs, 'c1', 'submit', { actor: '小明' }).ok, 'claim submit');
+ok(!C.transitionClaim(cs, 'c1', 'leaderApprove', { actor: '小明' }).ok,
+  'self approval blocked by name');
+ok(C.transitionClaim(cs, 'c1', 'leaderApprove', { actor: '部長' }).ok, 'leader approve');
+ok(C.transitionClaim(cs, 'c1', 'financeCheck', { actor: '財務' }).ok, 'finance check');
+let ap1 = C.transitionClaim(cs, 'c1', 'approve', { actor: '財務' });
+ok(ap1.ok && ap1.pendingSecond, 'dual approval pending second over threshold');
+eq(cs.claims[0].status, 'financeChecked', 'not approved until second');
+ok(!C.transitionClaim(cs, 'c1', 'secondApprove', { actor: '財務' }).ok,
+  'second approver must differ');
+ok(C.transitionClaim(cs, 'c1', 'secondApprove', { actor: '牧者' }).ok, 'second approve');
+eq(cs.claims[0].status, 'approved', 'claim approved');
+let settle = C.advanceSettlement(cs.claims[0]);
+eq(settle.diff, -200, 'advance refund diff');
+eq(settle.direction, 'refund', 'advance refund direction');
+ok(C.transitionClaim(cs, 'c1', 'pay', { actor: '財務' }).ok, 'claim pay record');
+ok(C.transitionClaim(cs, 'c1', 'complete', { actor: '財務' }).ok, 'claim complete');
+ok(cs.claims[0].audit.length >= 6, 'claim audit trail');
+cs.claims.push({ id: 'c2', claimNo: 'CL-0002', claimant: '小明', date: '2026-12-19',
+  category: 'supplies', amount: 800, receiptNo: 'R1', status: 'draft', audit: [] });
+ok(C.duplicateClaimWarnings(cs, cs.claims[1]).length >= 1, 'duplicate claim warning');
+cs.settings.budgets = { 'cat:supplies': 1000 };
+let bs = C.budgetStatus(cs, 'supplies', '', 800);
+ok(bs.hasBudget && bs.over, 'budget over flag');
+ok(!C.transitionClaim(cs, 'c2', 'reject', { actor: '部長' }).ok,
+  'reject needs reason after submit only');
+C.transitionClaim(cs, 'c2', 'submit', { actor: '小明' });
+ok(C.transitionClaim(cs, 'c2', 'returnForInfo',
+  { actor: '部長', reason: '缺單據' }).ok, 'return for info with reason');
+eq(cs.claims[1].status, 'returned', 'claim returned');
+let csum = C.claimsSummary(cs, { from: '2026-01-01', to: '2026-12-31' });
+eq(csum.count, 2, 'claims summary count');
+ok(C.claimsAccountingRows(cs, { from: '2026-01-01', to: '2026-12-31' }, {}).length >= 3,
+  'accounting csv rows');
+
+/* ---- v1.3.0 users / permissions ---- */
+let us = C.emptyState();
+ok(C.userCan(null, 'donations', 'view'), 'single-user mode full access');
+let admin = C.makeUser('主任', 'admin', '1234');
+let recep = C.makeUser('接待', 'reception', '5678');
+us.users.push(admin, recep);
+ok(C.verifyUserPin(admin, '1234') && !C.verifyUserPin(admin, '9999'), 'pin hash verify');
+ok(admin.pinHash !== '1234', 'pin not stored plain');
+ok(C.userCan(admin, 'claims', 'approve'), 'admin all permissions');
+ok(C.userCan(recep, 'checkin', 'edit'), 'reception can check in');
+ok(!C.userCan(recep, 'donations', 'view'), 'reception cannot view donations');
+ok(!C.userCan(recep, 'claims', 'approve'), 'reception cannot approve claims');
+recep.disabled = true;
+ok(!C.userCan(recep, 'checkin', 'view'), 'disabled user denied');
+let exp1 = C.exportData(us);
+eq(exp1.data.users[0].pinHash, '', 'export strips pin hash');
+let exp2 = C.exportData(cs);
+ok(JSON.stringify(exp2).indexOf('clientId') < 0, 'export no client id');
+cs.claims[0].receiptPhoto = 'data:image/jpeg;base64,xxx';
+eq(C.exportData(cs, { includePhotos: false }).data.claims[0].receiptPhoto, '',
+  'export can strip receipt photos');
+ok(C.exportData(cs).data.claims[0].receiptPhoto.length > 0, 'export keeps photos by default');
+eq(C.backupFileName('2026-12-19', false), 'gathersteward-backup-2026-12-19-v1.3.0.json',
+  'backup file name');
+eq(C.backupFileName('2026-12-19', true), 'gathersteward-backup-2026-12-19-v1.3.0.gsbak',
+  'encrypted backup file name');
+C.recordBackup(us, { destination: 'download', fileName: 'x.json', bytes: 10 });
+eq(us.backupHistory.length, 1, 'backup history recorded');
+ok(!!us.settings.lastBackupAt, 'last backup updated');
+
+/* ---- v1.3.0 popups ---- */
+let ps = C.emptyState();
+ps.settings.lastBackupAt = '2020-01-01T00:00:00Z';
+ps.claims.push({ id: 'pc1', claimNo: 'CL-9', claimant: '甲', amount: 100,
+  status: 'submitted', date: '2026-12-19', audit: [] });
+let pops = C.collectPopups(ps, '2026-12-19');
+ok(pops.some(function (x) { return x.kind === 'backup-overdue'; }), 'popup backup overdue');
+ok(pops.some(function (x) { return x.kind === 'claims-pending'; }), 'popup claim pending');
+let nowMs = Date.now();
+let f1 = C.filterPopups(pops, { now: nowMs, today: '2026-12-19',
+  seen: {}, snoozed: {}, dismissedToday: {}, canView: function () { return true; } });
+ok(f1.show.length >= 2, 'popups shown by default');
+let key0 = C.popupKey(f1.show.find(function (x) { return x.severity !== 'important'; }));
+let seen = {}; seen[key0] = nowMs;
+let f2 = C.filterPopups(pops, { now: nowMs, today: '2026-12-19',
+  seen: seen, snoozed: {}, dismissedToday: {}, canView: function () { return true; } });
+ok(f2.show.every(function (x) { return C.popupKey(x) !== key0; }), 'popup dedupe seen');
+ok(f2.bellOnly.some(function (x) { return C.popupKey(x.item) === key0; }), 'seen goes to bell');
+let snoozed = {}; snoozed[key0] = nowMs + 3600000;
+let f3 = C.filterPopups(pops, { now: nowMs, today: '2026-12-19',
+  seen: {}, snoozed: snoozed, dismissedToday: {}, canView: function () { return true; } });
+ok(f3.show.every(function (x) { return C.popupKey(x) !== key0; }), 'popup snooze');
+let dismissed = {}; dismissed[key0] = '2026-12-19';
+let f4 = C.filterPopups(pops, { now: nowMs, today: '2026-12-19',
+  seen: {}, snoozed: {}, dismissedToday: dismissed, canView: function () { return true; } });
+ok(f4.show.every(function (x) { return C.popupKey(x) !== key0; }), 'popup dismissed today');
+let f5 = C.filterPopups(pops.concat([{ kind: 'donation-pending', refId: 'd1',
+  module: 'donations', severity: 'normal', view: 'donations' }]),
+  { now: nowMs, today: '2026-12-19', seen: {},
+  snoozed: {}, dismissedToday: {},
+  user: C.makeUser('接待', 'reception', '') });
+ok(f5.show.every(function (x) { return x.module !== 'donations'; }),
+  'popup permission filter');
+let f6 = C.filterPopups(pops, { now: nowMs, today: '2026-12-19', seen: {},
+  snoozed: {}, dismissedToday: {},
+  settings: { gentlePopups: true, reducedMotion: true } });
+eq(f6.show.length, 0, 'reduce motion bell only');
+ok(f6.bellOnly.length >= 2, 'reduce motion bell list');
+ok(C.inQuietHours({ quietHours: { enabled: true, from: '10:00', to: '12:30', days: [0] } },
+  new Date('2026-12-20T11:00:00')), 'quiet hours sunday worship');
+ok(!C.inQuietHours({ quietHours: { enabled: true, from: '10:00', to: '12:30', days: [0] } },
+  new Date('2026-12-21T11:00:00')), 'quiet hours weekday off');
+
+/* ---- v1.3.0 reports / integrity / org types ---- */
+ok(C.REPORT_TYPES.indexOf('assets') >= 0, 'asset report type');
+ok(C.REPORT_TYPES.indexOf('claims') >= 0, 'claims report type');
+let arep = C.buildReport(as, 'assets', { from: '2026-01-01', to: '2026-12-31' }, {});
+eq(arep.summary.find(function (x) { return x.key === 'assetTotal'; }).value, 2, 'asset report total');
+ok(arep.tables.some(function (tb) { return tb.id === 'assetByCategory'; }),
+  'asset report category table');
+let crep = C.buildReport(cs, 'claims', { from: '2026-01-01', to: '2026-12-31' }, {});
+ok(crep.sensitiveAmounts && crep.containsPersonal, 'claims report sensitive flags');
+as.assets.push({ id: 'a9', code: 'GS-A-0001', name: '重複', quantity: 1, status: 'available' });
+let integ2 = C.integrityCheck(as, '2026-12-19');
+ok(integ2.issues.some(function (i) { return i.type === 'duplicate-asset-code'; }),
+  'integrity duplicate asset code');
+ok(integ2.issues.some(function (i) { return i.type === 'warranty-expired'; }),
+  'integrity warranty expired');
+let os = C.emptyState();
+os.events.push({ id: 'e1', title: '數學班', date: '2026-12-20', time: '10:00',
+  endTime: '11:00', venue: '課室 A' });
+eq(C.venueConflicts(os, { date: '2026-12-20', time: '10:30', endTime: '11:30',
+  venue: '課室 A' }).length, 1, 'classroom conflict');
+eq(C.venueConflicts(os, { date: '2026-12-20', time: '11:00', endTime: '12:00',
+  venue: '課室 A' }).length, 0, 'classroom adjacent ok');
+os.members.push({ id: 'm1', name: '學生甲', monthlyFee: 800 });
+os.feeCharges.push({ id: 'f1', memberId: 'm1', name: '學生甲',
+  month: '2026-12', amount: 800, dueDate: '2026-12-07' });
+os.donations.push({ id: 'd1', donor: '學生甲', amount: 500, date: '2026-12-05' });
+let fs = C.feeSummary(os, '2026-12');
+eq(fs.totalOutstanding, 300, 'fee outstanding');
+eq(fs.arrearsCount, 1, 'fee arrears count');
+let anon2 = C.anonymizedSummary(as);
+ok(typeof anon2.assets === 'number' && typeof anon2.claimsPending === 'number',
+  'anonymized summary counts only');
+let imp130 = C.validateImport(C.exportData(as));
+ok(imp130.ok && imp130.state.assets.length === as.assets.length,
+  'assets survive export/import');
 
 /* i18n completeness */
 let langs = I.langs;
