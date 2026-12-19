@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 DIST = ROOT / "dist"
 
 # 密鑰模式：只報告檔名／行號／模式名，永不印出疑似密鑰本身

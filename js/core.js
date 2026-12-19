@@ -1,7 +1,7 @@
 /* 聚好管家 GatherSteward — core logic (pure, testable in Node & browser) */
 (function (global) {
   'use strict';
-  var VERSION = '1.1.0';
+  var VERSION = '1.1.1';
 
   function uid(prefix) {
     return (prefix || 'id') + '-' + Date.now().toString(36) + '-' +

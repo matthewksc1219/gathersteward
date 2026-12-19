@@ -124,7 +124,7 @@ ok(C.hashPin('1234').indexOf('1234') < 0, 'pin hash hides pin');
 
 
 /* ---- report centre v1.1.0 ---- */
-eq(C.VERSION, '1.1.0', 'version 1.1.0');
+eq(C.VERSION, '1.1.1', 'version 1.1.1');
 /* date range presets: 2026-12-19 is a Saturday */
 let rw = C.dateRange('week', '2026-12-19');
 eq(rw.from + '~' + rw.to, '2026-12-14~2026-12-20', 'week range Mon-Sun');

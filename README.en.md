@@ -1,6 +1,6 @@
 # GatherSteward 聚好管家
 
-**Church / Organisation Event Management Platform v1.1.0** — registration, check-in, giving records, volunteer rosters and notices in one place.
+**Church / Organisation Event Management Platform v1.1.1** — registration, check-in, giving records, volunteer rosters and notices in one place.
 
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [English](README.en.md)
 
@@ -82,7 +82,7 @@ See the [User Guide](docs/USER-GUIDE.md) for details.
 - Works on phone, tablet and desktop browsers
 - Accessibility: three font sizes, high contrast, reduced motion, keyboard support, screen-reader labels
 
-## Honest limitations (v1.1.0)
+## Honest limitations (v1.1.1)
 
 The following are **not** included — please do not assume they are:
 
@@ -109,4 +109,4 @@ See [docs/PRODUCT-COMPARISON.md](docs/PRODUCT-COMPARISON.md) for the improvement
 
 MIT License, Copyright © 2026 Kenny / LightSalt. Final licensing terms to be confirmed — see [LICENSE](LICENSE).
 
-> "GatherSteward / 聚好管家" is a working name. Trademark, domain and social-account checks must be completed before formal adoption (see docs/NAME-AND-DESIGN.md).
+> "聚好管家 GatherSteward" was confirmed by Kenny on 2026-12-19 as the official name. Trademark, domain and social-account checks must still be completed before public promotion or charging (see docs/NAME-AND-DESIGN.md).
