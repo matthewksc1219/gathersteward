@@ -1,0 +1,5 @@
+dist/
+__pycache__/
+*.pyc
+docs/screenshots/*.png
+.DS_Store

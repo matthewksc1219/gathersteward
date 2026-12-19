@@ -1,0 +1,1493 @@
+/* 聚好管家 GatherSteward — app */
+(function () {
+'use strict';
+var C = window.GSCore, I = window.GSI18n;
+var LS_KEY = 'gathersteward-state-v1';
+var LS_AGENTS = 'gathersteward-agents-v1';
+var SS_AGENTS = 'gathersteward-agents-session';
+
+var state = load() || C.emptyState();
+var view = 'today';
+var checkinEventId = '';
+var memberQuery = '', memberGroup = '';
+var reportType = 'summary', reportPreset = 'month';
+var reportFrom = '', reportTo = '';
+var reportDonorDetail = false, reportContacts = false;
+var unlocked =!state.settings.pinHash;
+var undoSnapshot = null;
+var idleTimer = null;
+
+function load() {
+try {
+var raw = localStorage.getItem(LS_KEY);
+if (!raw) return null;
+var v = C.validateImport(JSON.parse(raw));
+if (!v.ok) return null;
+var s = v.state;
+var saved = JSON.parse(raw);
+if (saved.settings && saved.settings.pinHash) s.settings.pinHash = saved.settings.pinHash;
+return s;
+} catch (e) { return null;}
+}
+function save() {
+try { localStorage.setItem(LS_KEY, JSON.stringify(state));} catch (e) { /* quota */}
+}
+function lang() { return state.settings.lang || 'zh-Hant';}
+function t(k) { return I.t(lang(), k);}
+function esc(s) { return C.escapeHtml(s);}
+function mode() { return state.settings.mode || 'general';}
+function isAdv() { return mode() === 'advanced';}
+function $(sel, root) { return (root || document).querySelector(sel);}
+function $all(sel, root) { return Array.from((root || document).querySelectorAll(sel));}
+
+function toast(msg, withUndo) {
+var el = $('#toast');
+el.innerHTML = esc(msg) + (withUndo
+? ' <button class="btn btn-sm" id="undoBtn" type="button">' + esc(t('undo')) + '</button>': '');
+el.hidden = false;
+if (withUndo) $('#undoBtn').onclick = function () {
+if (undoSnapshot) { state = undoSnapshot; undoSnapshot = null; save(); render();}
+el.hidden = true;
+};
+clearTimeout(el._timer);
+el._timer = setTimeout(function () { el.hidden = true;}, withUndo? 8000: 3200);
+}
+function snapshot() { undoSnapshot = JSON.parse(JSON.stringify(state));}
+function download(name, content, type) {
+var blob = new Blob([content], { type: type || 'text/plain;charset=utf-8'});
+var a = document.createElement('a');
+a.href = URL.createObjectURL(blob); a.download = name;
+document.body.appendChild(a); a.click();
+setTimeout(function () { URL.revokeObjectURL(a.href); a.remove();}, 500);
+}
+function copyText(text) {
+function done() { toast(t('copied'));}
+if (navigator.clipboard && navigator.clipboard.writeText) {
+navigator.clipboard.writeText(text).then(done, function () { fallback();});
+} else fallback();
+function fallback() {
+var ta = document.createElement('textarea');
+ta.value = text; document.body.appendChild(ta); ta.select();
+try { document.execCommand('copy'); done();} catch (e) { toast(t('error'));}
+ta.remove();
+}
+}
+function memberById(id) { return state.members.find(function (m) { return m.id === id;});}
+function eventById(id) { return state.events.find(function (e) { return e.id === id;});}
+function groups() {
+return Array.from(new Set(state.members.map(function (m) { return m.group;}).filter(Boolean))).sort();
+}
+function sortedEvents() {
+return state.events.slice().sort(function (a, b) {
+return (a.date + a.time) < (b.date + b.time)? -1: 1;
+});
+}
+
+/* ---------- modal ---------- */
+function openModal(title, bodyHtml, onSubmit) {
+var root = $('#modalRoot');
+root.innerHTML = '<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="' +
+esc(title) + '"><h2>' + esc(title) + '</h2><form id="modalForm">' + bodyHtml +
+'<div class="row" style="margin-top:1.2rem">' +
+'<button class="btn btn-primary btn-big" type="submit">' + esc(t('save')) + '</button>' +
+'<button class="btn btn-big" type="button" id="modalCancel">' + esc(t('cancel')) + '</button>' +
+'</div></form></div></div>';
+var form = $('#modalForm');
+$('#modalCancel').onclick = closeModal;
+$('.modal-backdrop').addEventListener('click', function (e) {
+if (e.target.classList.contains('modal-backdrop')) closeModal();
+});
+form.addEventListener('submit', function (e) {
+e.preventDefault();
+var data = {};
+$all('[name]', form).forEach(function (el) {
+data[el.name] = el.type === 'checkbox'? el.checked: el.value.trim();
+});
+if (onSubmit(data, form)!== false) closeModal();
+});
+var first = $('input,select,textarea', form);
+if (first) first.focus();
+return form;
+}
+function closeModal() { $('#modalRoot').innerHTML = '';}
+function field(label, name, value, attrs) {
+return '<label class="field"><span>' + esc(label) + '</span><input name="' + name +
+'" value="' + esc(value == null? '': value) + '" ' + (attrs || '') + '></label>';
+}
+function areaField(label, name, value, attrs) {
+return '<label class="field"><span>' + esc(label) + '</span><textarea name="' + name +
+'" ' + (attrs || '') + '>' + esc(value == null? '': value) + '</textarea></label>';
+}
+function selectField(label, name, options, value) {
+return '<label class="field"><span>' + esc(label) + '</span><select name="' + name + '">' +
+options.map(function (o) {
+return '<option value="' + esc(o.value) + '"' +
+(String(o.value) === String(value)? ' selected': '') + '>' + esc(o.label) + '</option>';
+}).join('') + '</select></label>';
+}
+function checkField(label, name, checked) {
+return '<label class="check-field"><input type="checkbox" name="' + name + '"' +
+(checked? ' checked': '') + '> ' + esc(label) + '</label>';
+}
+function confirmAction(msg, fn, okLabel) {
+var form = openModal(msg, '', function () { fn();});
+if (okLabel) { var b = $('button[type="submit"]', form); if (b) b.textContent = okLabel; }
+}
+
+/* ---------- chrome ---------- */
+var NAV = [
+{ id: 'today', key: 'navToday', adv: false},
+{ id: 'events', key: 'navEvents', adv: false},
+{ id: 'checkin', key: 'navCheckin', adv: false},
+{ id: 'volunteers', key: 'navVolunteers', adv: false},
+{ id: 'notices', key: 'navNotices', adv: false},
+{ id: 'members', key: 'navMembers', adv: true},
+{ id: 'donations', key: 'navDonations', adv: true},
+{ id: 'reports', key: 'navReports', adv: true},
+{ id: 'ai', key: 'navAI', adv: true},
+{ id: 'settings', key: 'navSettings', adv: false}
+];
+function renderChrome() {
+document.documentElement.lang = lang();
+document.body.classList.toggle('contrast',!!state.settings.contrast);
+document.body.classList.toggle('reduced-motion',!!state.settings.reducedMotion);
+document.documentElement.style.setProperty('--font-scale', state.settings.fontScale || 1);
+$('#brandName').textContent = t('appName') +
+(state.org.name? ' · ' + state.org.name: '');
+$('#brandSub').textContent = t('appSub');
+$('#langSel').value = lang();
+$('#modeBtn').textContent = (isAdv()? t('advancedMode'): t('generalMode')) + ' ⇄';
+$('#modeBtn').setAttribute('aria-label', t('switchMode'));
+$('#lockBtn').hidden =!state.settings.pinHash;
+$('#footerNote').textContent = t('privacyNote') + ' ' + t('offlineNote') +
+' GatherSteward v' + C.VERSION;
+var nav = NAV.filter(function (n) { return isAdv() ||!n.adv;});
+if (!nav.some(function (n) { return n.id === view;})) view = 'today';
+$('#mainNav').innerHTML = nav.map(function (n) {
+return '<button type="button" class="nav-btn" data-view="' + n.id + '"' +
+(view === n.id? ' aria-current="page"': '') + '>' + esc(t(n.key)) + '</button>';
+}).join('');
+$all('#mainNav .nav-btn').forEach(function (b) {
+b.onclick = function () { view = b.dataset.view; render();};
+});
+}
+
+/* ---------- views ---------- */
+function eventMeta(ev) {
+var conf = C.confirmedCount(state, ev.id);
+var cap = ev.capacity > 0
+? conf + '/' + ev.capacity + ' ' + t('people') +
+(conf >= ev.capacity? ' · ' + t('full'): ' · ' + t('spotsLeft') + ' ' + (ev.capacity - conf))
+: conf + ' ' + t('people');
+return ev.date + ' ' + (ev.time || '') + (ev.venue? ' · ' + ev.venue: '') + ' · ' + cap;
+}
+function viewToday() {
+var today = C.todayStr();
+var upcoming = sortedEvents().filter(function (e) { return e.date >= today;});
+var todayEvents = upcoming.filter(function (e) { return e.date === today;});
+var waitlist = state.registrations.filter(function (r) { return r.status === 'waitlist';}).length;
+var gaps = C.shiftVacancies(state, today);
+var hideAmt =!isAdv() && state.settings.hideAmounts;
+var recent = C.donationSummary(state, { from: C.addDays(today, -30), to: today});
+var html = '<h1>' + esc(t('todayTitle')) + '</h1><p class="lead">' + esc(t('tagline')) + '</p>';
+if (!state.events.length &&!state.members.length) {
+html += '<div class="notice-box"><strong>' + esc(t('firstRun')) + '</strong>' +
+'<div class="row" style="margin-top:.8rem">' +
+'<button class="btn btn-accent btn-big" id="demoBtn" type="button">' + esc(t('loadDemo')) + '</button>' +
+'<button class="btn btn-big" id="firstEventBtn" type="button">' + esc(t('addEvent')) + '</button></div></div>';
+}
+html += '<div class="grid grid-3">' +
+statCard(t('upcomingEvents'), upcoming.length, 'events') +
+statCard(t('pendingRegs') + '（' + t('waitlist') + '）', waitlist, 'events') +
+statCard(t('volunteerGaps'), gaps.length, 'volunteers') +
+'</div>';
+html += '<h2>' + esc(t('navToday')) + '</h2><div class="card">';
+if (!todayEvents.length) html += '<p>' + esc(t('noEventsToday')) + '</p>';
+html += todayEvents.map(eventRow).join('') + '</div>';
+html += '<h2>' + esc(t('upcomingEvents')) + '</h2><div class="card">' +
+(upcoming.slice(0, 5).map(eventRow).join('') || '<p>' + esc(t('noData')) + '</p>') +
+'<div class="row" style="margin-top:1rem"><button class="btn" data-goto="events" type="button">' +
+esc(t('viewAll')) + '</button>' +
+'<button class="btn btn-primary" id="quickEvent" type="button">＋ ' + esc(t('addEvent')) + '</button></div></div>';
+if (gaps.length) {
+html += '<h2>' + esc(t('volunteerGaps')) + '</h2><div class="card">' +
+gaps.slice(0, 5).map(function (g) {
+return '<div class="list-item"><div><div class="item-title">' + esc(g.shift.title) +
+' · ' + esc(g.shift.role) + '</div><div class="item-meta">' + esc(g.shift.date) + ' ' +
+esc(g.shift.time) + '</div></div><span class="badge badge-warn">' + esc(t('vacancy')) +
+' ' + g.missing + '</span></div>';
+}).join('') + '</div>';
+}
+html += '<h2>' + esc(t('recentDonations')) + '</h2><div class="card">' +
+(hideAmt
+? '<p>' + esc(t('amountsHidden')) + ' · ' + recent.count + ' ' + esc(t('count')) + '</p>'
+: '<div class="big-number">' + esc(C.fmtMoney(recent.total, state.org.currency)) + '</div>' +
+'<p class="item-meta">' + recent.count + ' ' + esc(t('count')) + ' · ' +
+esc(t('donationDisclaimer')) + '</p>') + '</div>';
+return html;
+}
+function statCard(label, value, goto) {
+return '<button type="button" class="card" data-goto="' + goto +
+'" style="text-align:left;cursor:pointer;font:inherit;color:inherit">' +
+'<div class="card-label">' + esc(label) + '</div><div class="big-number">' + value + '</div></button>';
+}
+function eventRow(ev) {
+return '<div class="list-item"><div><div class="item-title">' + esc(ev.title) +
+'</div><div class="item-meta">' + esc(eventMeta(ev)) + '</div></div>' +
+'<div class="row"><button class="btn btn-sm" data-reg="' + ev.id + '" type="button">' +
+esc(t('register')) + '</button><button class="btn btn-sm" data-checkin="' + ev.id +
+'" type="button">' + esc(t('navCheckin')) + '</button></div></div>';
+}
+
+function viewEvents() {
+var evs = sortedEvents().slice().reverse();
+var html = '<h1>' + esc(t('navEvents')) + '</h1><div class="row" style="margin-bottom:1.1rem">' +
+'<button class="btn btn-primary btn-big" id="addEventBtn" type="button">＋ ' + esc(t('addEvent')) + '</button></div>';
+if (!evs.length) html += '<div class="card"><p>' + esc(t('noData')) + '</p></div>';
+html += evs.map(function (ev) {
+var regs = state.registrations.filter(function (r) {
+return r.eventId === ev.id && r.status!== 'cancelled';
+});
+var regList = regs.map(function (r) {
+return '<div class="list-item"><div><span class="item-title">' + esc(r.name) + '</span> ' +
+'<span class="badge' + (r.status === 'waitlist'? ' badge-warn': ' badge-ok') + '">' +
+esc(t(r.status)) + '</span><div class="item-meta">' + esc(r.phone) +
+(r.answers? ' · ' + esc(r.answers): '') + '</div></div>' +
+'<button class="btn btn-sm btn-danger" data-cancelreg="' + r.id + '" type="button">' +
+esc(t('cancelReg')) + '</button></div>';
+}).join('');
+return '<section class="card"><div class="row-between"><div><div class="item-title">' +
+esc(ev.title) + '</div><div class="item-meta">' + esc(eventMeta(ev)) + '</div>' +
+(ev.desc? '<p>' + esc(ev.desc) + '</p>': '') + '</div>' +
+'<div class="row"><button class="btn btn-primary" data-reg="' + ev.id + '" type="button">' +
+esc(t('register')) + '</button>' +
+'<button class="btn" data-editevent="' + ev.id + '" type="button">' + esc(t('edit')) + '</button>' +
+(isAdv()? '<button class="btn" data-dupevent="' + ev.id + '" type="button">' + esc(t('duplicate')) + '</button>' +
+'<button class="btn btn-danger" data-delevent="' + ev.id + '" type="button">' + esc(t('delete')) + '</button>': '') +
+'</div></div><details style="margin-top:.8rem"><summary>' + esc(t('registrations')) +
+'（' + regs.length + '）</summary>' + (regList || '<p>' + esc(t('noData')) + '</p>') +
+'</details></section>';
+}).join('');
+return html;
+}
+
+function eventForm(ev) {
+ev = ev || { title: '', date: C.todayStr(), time: '10:00', endTime: '11:30', venue: '',
+capacity: 0, desc: '', fields: '', recurrence: 'none'};
+return '<div class="form-grid">' +
+field(t('eventTitle') + ' *', 'title', ev.title, 'required') +
+field(t('date') + ' *', 'date', ev.date, 'type="date" required') +
+field(t('startTime'), 'time', ev.time, 'type="time"') +
+field(t('endTime'), 'endTime', ev.endTime, 'type="time"') +
+field(t('venue'), 'venue', ev.venue) +
+field(t('capacity'), 'capacity', ev.capacity, 'type="number" min="0"') +
+selectField(t('recurrence'), 'recurrence', [
+{ value: 'none', label: t('recurNone')}, { value: 'weekly', label: t('recurWeekly')},
+{ value: 'biweekly', label: t('recurBiweekly')}, { value: 'monthly', label: t('recurMonthly')}
+], ev.recurrence || 'none') +
+field(t('recurCount'), 'recurCount', 4, 'type="number" min="1" max="52"') +
+'</div>' + areaField(t('description'), 'desc', ev.desc) +
+areaField(t('regFields'), 'fields', ev.fields);
+}
+function openEventForm(ev) {
+openModal(ev? t('editEvent'): t('addEvent'), eventForm(ev), function (d) {
+if (!d.title ||!d.date) { toast(t('required')); return false;}
+var data = { title: d.title, date: d.date, time: d.time, endTime: d.endTime,
+venue: d.venue, capacity: Math.max(0, parseInt(d.capacity, 10) || 0),
+desc: d.desc, fields: d.fields, recurrence: d.recurrence};
+if (ev) { Object.assign(ev, data);}
+else {
+data.id = C.uid('ev');
+var list = C.expandRecurrence(data, data.recurrence === 'none'? 1: (parseInt(d.recurCount, 10) || 1));
+list.forEach(function (e) { state.events.push(e);});
+}
+save(); render(); toast(t('saved'));
+});
+}
+function openRegisterForm(ev) {
+var memberOpts = [{ value: '', label: '—'}].concat(state.members.map(function (m) {
+return { value: m.id, label: m.name + '（' + m.code + '）'};
+}));
+var questions = String(ev.fields || '').split('\n').map(function (s) { return s.trim();}).filter(Boolean);
+openModal(t('register') + ' · ' + ev.title,
+selectField(t('navMembers'), 'memberId', memberOpts, '') +
+field(t('name') + ' *', 'name', '', 'required') +
+field(t('phone'), 'phone', '', 'type="tel"') +
+questions.map(function (q, i) { return field(q, 'q' + i, '');}).join(''),
+function (d) {
+var member = d.memberId? memberById(d.memberId): null;
+var name = d.name || (member && member.name) || '';
+if (!name) { toast(t('required')); return false;}
+var answers = questions.map(function (q, i) {
+return d['q' + i]? q + ': ' + d['q' + i]: '';
+}).filter(Boolean).join('；');
+var res = C.register(state, ev.id, {
+memberId: d.memberId, name: name,
+phone: d.phone || (member && member.phone) || '', answers: answers
+});
+if (!res.ok) { toast(t('duplicateReg')); return false;}
+save(); render();
+toast(res.waitlisted? t('waitlist'): t('confirmed'));
+});
+var sel = $('select[name="memberId"]');
+if (sel) sel.onchange = function () {
+var m = memberById(sel.value);
+if (m) { $('input[name="name"]').value = m.name; $('input[name="phone"]').value = m.phone || '';}
+};
+}
+
+function viewCheckin() {
+var evs = sortedEvents();
+if (!checkinEventId ||!eventById(checkinEventId)) {
+var today = C.todayStr();
+var pick = evs.find(function (e) { return e.date >= today;}) || evs[evs.length - 1];
+checkinEventId = pick? pick.id: '';
+}
+var html = '<h1>' + esc(t('checkinTitle')) + '</h1>';
+html += '<div class="card"><label class="field"><span>' + esc(t('selectEvent')) +
+'</span><select id="checkinEventSel">' + evs.map(function (e) {
+return '<option value="' + e.id + '"' + (e.id === checkinEventId? ' selected': '') + '>' +
+esc(e.date + ' ' + e.title) + '</option>';
+}).join('') + '</select></label>' +
+'<div class="row"><input id="codeInput" placeholder="' + esc(t('codeCheckin')) +
+'" style="flex:1;min-width:200px" aria-label="' + esc(t('codeCheckin')) + '">' +
+'<button class="btn btn-primary btn-big" id="codeBtn" type="button">' + esc(t('present')) + '</button>' +
+'<button class="btn" id="printSheetBtn" type="button">' + esc(t('printSheet')) + '</button></div></div>';
+var ev = eventById(checkinEventId);
+if (!ev) return html + '<div class="card"><p>' + esc(t('noData')) + '</p></div>';
+var stats = C.attendanceStats(state, ev.id);
+html += '<div class="grid grid-3">' +
+statCard(t('confirmed'), stats.confirmed, 'checkin') +
+statCard(t('attended'), stats.attended, 'checkin') +
+statCard(t('attendanceRate'), stats.rate + '%', 'checkin') + '</div>';
+var regs = state.registrations.filter(function (r) {
+return r.eventId === ev.id && r.status === 'confirmed';
+});
+html += '<div class="card">' + (regs.map(function (r) {
+var m = r.memberId? memberById(r.memberId): null;
+return '<div class="list-item"><div><span class="item-title">' + esc(r.name) + '</span>' +
+(m? ' <span class="badge">' + esc(m.code) + '</span>': '') +
+(m && m.isChild? ' <span class="badge badge-warn">' + esc(t('isChild')) + '</span>': '') +
+'<div class="item-meta">' + esc(r.checkin? t(r.checkin): t('notMarked')) +
+(m && m.childNote? ' · ' + esc(m.childNote): '') + '</div></div>' +
+'<div class="row">' + ['present', 'late', 'early', 'absent'].map(function (s) {
+return '<button class="btn btn-sm" data-mark="' + r.id + ':' + s + '" aria-pressed="' +
+(r.checkin === s) + '" type="button">' + esc(t(s)) + '</button>';
+}).join('') + '</div></div>';
+}).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+html += '<div class="card"><h2 style="margin-top:0">' + esc(t('walkIn')) + '</h2>' +
+'<div class="row"><input id="walkInName" placeholder="' + esc(t('name')) +
+'" style="flex:1;min-width:180px" aria-label="' + esc(t('name')) + '">' +
+'<input id="walkInPhone" placeholder="' + esc(t('phone')) +
+'" style="flex:1;min-width:160px" aria-label="' + esc(t('phone')) + '">' +
+'<button class="btn btn-accent btn-big" id="walkInBtn" type="button">' + esc(t('addWalkIn')) +
+'</button></div></div>';
+return html;
+}
+
+function viewMembers() {
+var list = state.members.filter(function (m) {
+if (memberGroup && m.group!== memberGroup) return false;
+if (!memberQuery) return true;
+var q = memberQuery.toLowerCase();
+return [m.name, m.phone, m.email, m.code, m.group].join(' ').toLowerCase().indexOf(q) >= 0;
+});
+var html = '<h1>' + esc(t('navMembers')) + '（' + state.members.length + '）</h1>' +
+'<div class="card"><div class="row">' +
+'<input id="memberSearch" placeholder="' + esc(t('searchPlaceholder')) + '" value="' +
+esc(memberQuery) + '" style="flex:2;min-width:200px" aria-label="' + esc(t('search')) + '">' +
+'<select id="memberGroupSel" style="flex:1;min-width:150px" aria-label="' + esc(t('group')) + '">' +
+'<option value="">' + esc(t('allGroups')) + '</option>' +
+groups().map(function (g) {
+return '<option' + (g === memberGroup? ' selected': '') + '>' + esc(g) + '</option>';
+}).join('') + '</select>' +
+'<button class="btn btn-primary" id="addMemberBtn" type="button">＋ ' + esc(t('addMember')) + '</button>' +
+'<button class="btn" id="exportMembersBtn" type="button">' + esc(t('exportCSV')) + '</button>' +
+'<label class="btn" style="display:inline-flex;align-items:center">' + esc(t('importCSV')) +
+'<input type="file" id="importMembersFile" accept=".csv,text/csv" hidden></label></div>' +
+'<p class="item-meta">' + esc(t('importHint')) + '</p></div>';
+html += '<div class="card">' + (list.map(function (m) {
+return '<div class="list-item"><div><span class="item-title">' + esc(m.name) + '</span> ' +
+'<span class="badge">' + esc(m.code) + '</span>' +
+(m.group? ' <span class="badge">' + esc(m.group) + '</span>': '') +
+(m.isChild? ' <span class="badge badge-warn">' + esc(t('isChild')) + '</span>': '') +
+'<div class="item-meta">' + esc([m.phone, m.email].filter(Boolean).join(' · ')) +
+(m.consent? '': ' · ⚠ ' + esc(t('consent'))) + '</div></div>' +
+'<div class="row"><button class="btn btn-sm" data-editmember="' + m.id + '" type="button">' +
+esc(t('edit')) + '</button><button class="btn btn-sm btn-danger" data-delmember="' + m.id +
+'" type="button">' + esc(t('delete')) + '</button></div></div>';
+}).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+return html;
+}
+function openMemberForm(m) {
+m = m || { name: '', phone: '', email: '', group: '', tags: [], consent: false,
+emergency: '', childNote: '', isChild: false, note: ''};
+openModal(m.id? t('edit'): t('addMember'),
+'<div class="form-grid">' + field(t('name') + ' *', 'name', m.name, 'required') +
+field(t('phone'), 'phone', m.phone, 'type="tel"') +
+field(t('email'), 'email', m.email, 'type="email"') +
+field(t('group'), 'group', m.group) +
+field(t('tags'), 'tags', (m.tags || []).join(';')) +
+field(t('emergency'), 'emergency', m.emergency) + '</div>' +
+checkField(t('consent'), 'consent', m.consent) +
+checkField(t('isChild'), 'isChild', m.isChild) +
+areaField(t('childNote'), 'childNote', m.childNote) +
+areaField(t('note'), 'note', m.note),
+function (d) {
+if (!d.name) { toast(t('required')); return false;}
+var data = { name: d.name, phone: d.phone, email: d.email, group: d.group,
+tags: d.tags.split(/[;；]/).map(function (s) { return s.trim();}).filter(Boolean),
+consent: d.consent, emergency: d.emergency, childNote: d.childNote,
+isChild: d.isChild, note: d.note};
+if (m.id) Object.assign(m, data);
+else {
+state.seq.member = (state.seq.member || 0) + 1;
+data.id = C.uid('mem'); data.code = C.memberCode(state.seq.member);
+data.createdAt = new Date().toISOString();
+state.members.push(data);
+}
+save(); render(); toast(t('saved'));
+});
+}
+
+function viewDonations() {
+var year = C.todayStr().slice(0, 4);
+var sum = C.donationSummary(state, { year: year});
+var list = state.donations.slice().sort(function (a, b) { return a.date < b.date? 1: -1;});
+var html = '<h1>' + esc(t('navDonations')) + '</h1>' +
+'<div class="notice-box">' + esc(t('donationDisclaimer')) + '</div>' +
+'<div class="grid grid-3">' + statCard(t('yearTotal'), C.fmtMoney(sum.total, state.org.currency), 'donations') +
+statCard(t('verified'), C.fmtMoney(sum.verifiedTotal, state.org.currency), 'donations') +
+statCard(t('pendingVerify'), C.fmtMoney(sum.pendingTotal, state.org.currency), 'donations') + '</div>' +
+'<div class="row" style="margin-bottom:1.1rem">' +
+'<button class="btn btn-primary btn-big" id="addDonationBtn" type="button">＋ ' + esc(t('addDonation')) + '</button>' +
+'<button class="btn" id="exportDonationsBtn" type="button">' + esc(t('exportCSV')) + '</button></div>';
+html += '<div class="card"><div class="table-wrap"><table><thead><tr>' +
+[t('date'), t('donor'), t('fund'), t('method'), t('amount'), t('receiptNo'), t('status'), '']
+.map(function (h) { return '<th>' + esc(h) + '</th>';}).join('') +
+'</tr></thead><tbody>' + list.map(function (d) {
+return '<tr><td>' + esc(d.date) + '</td><td>' +
+esc(d.anonymous? t('anonymous'): d.donor) + '</td><td>' + esc(d.fund) +
+'</td><td>' + esc(d.method) + '</td><td>' + esc(C.fmtMoney(d.amount, state.org.currency)) +
+'</td><td>' + esc(d.receiptNo) + '</td><td><span class="badge' +
+(d.status === 'verified'? ' badge-ok': ' badge-warn') + '">' + esc(t(d.status === 'verified'? 'verified': 'pendingVerify')) +
+'</span>' + (d.verifiedBy? '<div class="item-meta">' + esc(d.verifiedBy) + '</div>': '') +
+'</td><td><div class="row">' +
+(d.status!== 'verified'? '<button class="btn btn-sm" data-verifydon="' + d.id + '" type="button">' + esc(t('verified')) + '</button>': '') +
+'<button class="btn btn-sm" data-receipt="' + d.id + '" type="button">' + esc(t('printReceipt')) + '</button>' +
+'<button class="btn btn-sm btn-danger" data-deldon="' + d.id + '" type="button">' + esc(t('delete')) + '</button>' +
+'</div></td></tr>';
+}).join('') + '</tbody></table></div>' +
+(list.length? '': '<p>' + esc(t('noData')) + '</p>') + '</div>';
+return html;
+}
+function openDonationForm() {
+var funds = Array.from(new Set(state.donations.map(function (d) { return d.fund;}).filter(Boolean)));
+openModal(t('addDonation'),
+'<div class="form-grid">' +
+field(t('date') + ' *', 'date', C.todayStr(), 'type="date" required') +
+field(t('donor'), 'donor', '') +
+field(t('fund'), 'fund', funds[0] || '常費', 'list="fundList"') +
+'<datalist id="fundList">' + funds.map(function (f) { return '<option value="' + esc(f) + '">';}).join('') + '</datalist>' +
+selectField(t('method'), 'method', ['現金', '轉數快 FPS', '銀行轉帳', '支票', '信用卡', '其他']
+.map(function (m) { return { value: m, label: m};}), '現金') +
+field(t('amount') + ' *', 'amount', '', 'type="number" min="0" step="0.01" required') +
+field(t('verifiedBy'), 'verifiedBy', '') + '</div>' +
+checkField(t('anonymous'), 'anonymous', false) +
+areaField(t('note'), 'note', ''),
+function (d) {
+if (!d.date ||!(parseFloat(d.amount) > 0)) { toast(t('required')); return false;}
+state.donations.push({
+id: C.uid('don'), date: d.date, donor: d.anonymous? '': d.donor,
+anonymous: d.anonymous, fund: d.fund, method: d.method,
+amount: C.round2(parseFloat(d.amount)),
+receiptNo: C.nextReceiptNo(state, d.date.slice(0, 4)),
+verifiedBy: d.verifiedBy, status: d.verifiedBy? 'verified': 'pending',
+note: d.note
+});
+save(); render(); toast(t('saved'));
+});
+}
+
+function viewVolunteers() {
+var shifts = state.shifts.slice().sort(function (a, b) {
+return (a.date + a.time) < (b.date + b.time)? -1: 1;
+});
+var html = '<h1>' + esc(t('navVolunteers')) + '</h1>' +
+'<div class="row" style="margin-bottom:1.1rem">' +
+'<button class="btn btn-primary btn-big" id="addShiftBtn" type="button">＋ ' + esc(t('addShift')) + '</button>' +
+'<button class="btn" id="printRosterBtn" type="button">' + esc(t('printRoster')) + '</button>' +
+'<button class="btn" id="exportShiftsBtn" type="button">' + esc(t('exportCSV')) + '</button></div>';
+html += '<div class="card">' + (shifts.map(function (s) {
+var names = (s.assignees || []).map(function (id) {
+var m = memberById(id); return m? m.name: id;
+});
+var missing = (s.needed || 1) - names.length;
+return '<div class="list-item"><div><span class="item-title">' + esc(s.title) + ' · ' +
+esc(s.role) + '</span> ' + (missing > 0
+? '<span class="badge badge-warn">' + esc(t('vacancy')) + ' ' + missing + '</span>'
+: '<span class="badge badge-ok">✓</span>') +
+'<div class="item-meta">' + esc(s.date) + ' ' + esc(s.time) + '–' + esc(s.endTime) +
+' · ' + esc(names.join('、') || '—') + '</div></div>' +
+'<div class="row"><button class="btn btn-sm" data-editshift="' + s.id + '" type="button">' +
+esc(t('edit')) + '</button><button class="btn btn-sm" data-remindshift="' + s.id +
+'" type="button">' + esc(t('reminderText')) + '</button>' +
+'<button class="btn btn-sm btn-danger" data-delshift="' + s.id + '" type="button">' +
+esc(t('delete')) + '</button></div></div>';
+}).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+return html;
+}
+function openShiftForm(s) {
+s = s || { title: '', role: '', date: C.todayStr(), time: '09:00', endTime: '11:00',
+needed: 2, assignees: [], note: ''};
+var memberChecks = state.members.map(function (m) {
+return '<label class="check-field"><input type="checkbox" name="asg_' + m.id + '"' +
+((s.assignees || []).indexOf(m.id) >= 0? ' checked': '') + '> ' +
+esc(m.name) + (m.group? '（' + esc(m.group) + '）': '') + '</label>';
+}).join('');
+openModal(s.id? t('edit'): t('addShift'),
+'<div class="form-grid">' + field(t('eventTitle') + ' *', 'title', s.title, 'required') +
+field(t('role') + ' *', 'role', s.role, 'required') +
+field(t('date') + ' *', 'date', s.date, 'type="date" required') +
+field(t('startTime'), 'time', s.time, 'type="time"') +
+field(t('endTime'), 'endTime', s.endTime, 'type="time"') +
+field(t('needed'), 'needed', s.needed, 'type="number" min="1"') + '</div>' +
+'<h3>' + esc(t('assignees')) + '</h3>' + (memberChecks || '<p>' + esc(t('noData')) + '</p>') +
+areaField(t('note'), 'note', s.note),
+function (d) {
+if (!d.title ||!d.role ||!d.date) { toast(t('required')); return false;}
+var assignees = state.members.filter(function (m) { return d['asg_' + m.id];})
+.map(function (m) { return m.id;});
+var candidate = { id: s.id || '', date: d.date, time: d.time, endTime: d.endTime, assignees: assignees};
+var conflicts = C.shiftConflicts(state, candidate);
+var data = { title: d.title, role: d.role, date: d.date, time: d.time,
+endTime: d.endTime, needed: Math.max(1, parseInt(d.needed, 10) || 1),
+assignees: assignees, note: d.note};
+if (s.id) Object.assign(s, data);
+else { data.id = C.uid('shift'); state.shifts.push(data);}
+save(); render();
+toast(conflicts.length? t('conflictWarn'): t('saved'));
+});
+}
+
+var TEMPLATES = {
+tplEvent: { title: '', body: '誠邀你參加我哋嘅活動！\n日期：\n時間：\n地點：\n報名請回覆此訊息，名額有限。'},
+tplReminder: { title: '', body: '溫馨提醒：你已報名嘅活動將於明日舉行，記得準時到場。如未能出席請通知我哋。'},
+tplThanks: { title: '', body: '多謝你嘅參與同支持！願主祝福你。'},
+tplUrgent: { title: '', body: '因應突發情況，活動安排有所更改，詳情如下：'}
+};
+function viewNotices() {
+var list = state.announcements.slice().sort(function (a, b) {
+return a.createdAt < b.createdAt? 1: -1;
+});
+var html = '<h1>' + esc(t('navNotices')) + '</h1>' +
+'<div class="row" style="margin-bottom:1.1rem">' +
+'<button class="btn btn-primary btn-big" id="addNoticeBtn" type="button">＋ ' + esc(t('addNotice')) + '</button>' +
+Object.keys(TEMPLATES).map(function (k) {
+return '<button class="btn" data-template="' + k + '" type="button">' + esc(t(k)) + '</button>';
+}).join('') + '</div>';
+html += '<div class="card">' + (list.map(function (n) {
+return '<div class="list-item"><div style="flex:1;min-width:240px"><span class="item-title">' +
+esc(n.title) + '</span> <span class="badge' + (n.status === 'sent'? ' badge-ok': '') + '">' +
+esc(t(n.status)) + '</span>' + (n.audience? ' <span class="badge">' + esc(n.audience) + '</span>': '') +
+'<p style="white-space:pre-wrap;margin:.4rem 0">' + esc(n.body) + '</p></div>' +
+'<div class="row"><button class="btn btn-sm btn-accent" data-copynotice="' + n.id +
+'" type="button">' + esc(t('copyWhatsApp')) + '</button>' +
+(n.status!== 'sent'? '<button class="btn btn-sm" data-sentnotice="' + n.id +
+'" type="button">' + esc(t('markSent')) + '</button>': '') +
+'<button class="btn btn-sm" data-polishnotice="' + n.id + '" type="button">' + esc(t('polish')) + '</button>' +
+'<button class="btn btn-sm" data-editnotice="' + n.id + '" type="button">' + esc(t('edit')) + '</button>' +
+'<button class="btn btn-sm btn-danger" data-delnotice="' + n.id + '" type="button">' +
+esc(t('delete')) + '</button></div></div>';
+}).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+return html;
+}
+function openNoticeForm(n, tpl) {
+n = n || { title: tpl? tpl.title: '', body: tpl? tpl.body: '', audience: '', status: 'draft'};
+var audOpts = [{ value: '', label: t('allGroups')}].concat(groups().map(function (g) {
+return { value: g, label: g};
+}));
+openModal(n.id? t('edit'): t('addNotice'),
+field(t('noticeTitle') + ' *', 'title', n.title, 'required') +
+selectField(t('audience'), 'audience', audOpts, n.audience) +
+areaField(t('noticeBody') + ' *', 'body', n.body, 'required') +
+'<div class="row"><button class="btn" type="button" id="voiceBtn">🎙 ' + esc(t('voiceInput')) + '</button></div>',
+function (d) {
+if (!d.title ||!d.body) { toast(t('required')); return false;}
+if (n.id) { n.title = d.title; n.body = d.body; n.audience = d.audience;}
+else state.announcements.push({ id: C.uid('notice'), title: d.title, body: d.body,
+audience: d.audience, status: 'draft', createdAt: new Date().toISOString(), sentAt: ''});
+save(); render(); toast(t('saved'));
+});
+var vb = $('#voiceBtn');
+if (vb) vb.onclick = function () { voiceInput($('textarea[name="body"]'));};
+}
+function voiceInput(target) {
+var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SR) { toast(t('voiceUnsupported')); return;}
+var rec = new SR();
+rec.lang = 'yue-Hant-HK';
+rec.onresult = function (e) {
+var txt = e.results[0][0].transcript;
+if (target) target.value += txt;
+};
+rec.onerror = function () { toast(t('voiceUnsupported'));};
+rec.start();
+}
+
+function barChart(title, obj, fmt) {
+var keys = Object.keys(obj);
+if (!keys.length) return '';
+var max = Math.max.apply(null, keys.map(function (k) { return obj[k];})) || 1;
+return '<h2>' + esc(title) + '</h2><div class="card">' + keys.map(function (k) {
+return '<div class="bar-row"><span>' + esc(k) + '</span><div class="bar-track" role="img" aria-label="' +
+esc(k) + ' ' + esc(fmt(obj[k])) + '"><div class="bar-fill" style="width:' +
+Math.round(obj[k] / max * 100) + '%"></div></div>' +
+'<strong>' + esc(fmt(obj[k])) + '</strong></div>';
+}).join('') + '</div>';
+}
+
+/* ---------- report centre (v1.1.0) ---------- */
+var REPORT_TYPE_KEYS = { summary: 'repSummary', events: 'repEvents', members: 'repMembers',
+donations: 'repDonations', volunteers: 'repVolunteers', notices: 'repNotices'};
+var REPORT_SUMMARY_KEYS = { eventCount: 'mEventCount', attendedVisits: 'mAttendedVisits',
+attendanceRate: 'attendanceRate', newMembers: 'mNewMembers', volunteerHours: 'volunteerHours',
+donationCount: 'mDonationCount', donationTotal: 'mDonationTotal', confirmed: 'confirmed',
+waitlist: 'waitlist', late: 'late', absent: 'absent', memberTotal: 'mMemberTotal',
+groupCount: 'mGroupCount', consentCount: 'mConsentCount', consentRate: 'mConsentRate',
+childCount: 'mChildCount', verifiedTotal: 'mVerifiedTotal',
+pendingVerifyCount: 'mPendingVerifyCount', pendingTotal: 'mPendingTotal',
+shiftCount: 'mShiftCount', volunteerCount: 'mVolunteerCount',
+vacancyShifts: 'mVacancyShifts', missingPeople: 'mMissingPeople', fillRate: 'mFillRate',
+noticeTotal: 'mNoticeTotal', noticeSent: 'mNoticeSent', noticeDraft: 'mNoticeDraft'};
+var REPORT_TABLE_KEYS = { byFund: 'byFund', byMethod: 'byMethod', byMonth: 'month',
+events: 'navEvents', byGroup: 'tblByGroup', byTag: 'tblByTag',
+memberDetail: 'tblMemberDetail', donationDetail: 'tblDonationDetail',
+perVolunteer: 'tblPerVolunteer', vacancies: 'tblVacancies', notices: 'tblNotices',
+byAudience: 'tblByAudience', attendedByEvent: 'chartAttendedByEvent', byRole: 'chartByRole'};
+var REPORT_COL_KEYS = { label: 'colLabel', amount: 'amount', count: 'count', title: 'colTitle',
+date: 'date', confirmed: 'confirmed', waitlist: 'waitlist', attended: 'attended',
+late: 'late', absent: 'absent', rate: 'colRate', code: 'memberCode', name: 'name',
+group: 'group', phone: 'phone', email: 'email', consent: 'consent', donor: 'donor',
+fund: 'fund', method: 'method', receiptNo: 'receiptNo', status: 'status', role: 'role',
+hours: 'volunteerHours', shifts: 'colShifts', needed: 'needed', assigned: 'colAssigned',
+missing: 'colMissing', audience: 'audience'};
+function reportRange() {
+if (reportPreset === 'custom' && reportFrom && reportTo) {
+return C.dateRange('custom', C.todayStr(), reportFrom, reportTo);
+}
+var r = C.dateRange(reportPreset, C.todayStr());
+reportFrom = r.from; reportTo = r.to;
+return r;
+}
+function currentReport() {
+var r = reportRange();
+return C.buildReport(state, reportType, { from: r.from, to: r.to,
+includeDonorDetail: reportDonorDetail, includeContacts: reportContacts});
+}
+function reportValueText(item) {
+if (item.money) return C.fmtMoney(item.value, state.org.currency);
+return String(item.value) + (item.suffix || '');
+}
+function reportCellText(col, val) {
+if (val == null || val === '') return col === 'donor'? t('anonymous'): '—';
+if (col === 'amount') return C.fmtMoney(val, state.org.currency);
+if (col === 'rate') return val + '%';
+if (col === 'consent') return val === 'Y'? t('yes'): t('no');
+if (col === 'status') return t(val === 'verified'? 'verified':
+val === 'sent'? 'sent': val === 'draft'? 'draft': 'pendingVerify');
+return String(val);
+}
+function reportTableHtml(tb) {
+var head = tb.columns.map(function (c) {
+return '<th scope="col">' + esc(t(REPORT_COL_KEYS[c] || c)) + '</th>';
+}).join('');
+var body = tb.rows.map(function (r) {
+return '<tr>' + tb.columns.map(function (c) {
+return '<td>' + esc(reportCellText(c, r[c])) + '</td>';
+}).join('') + '</tr>';
+}).join('');
+return '<h2>' + esc(t(REPORT_TABLE_KEYS[tb.id] || tb.id)) + '</h2>' +
+'<div class="card"><div class="table-wrap"><table><thead><tr>' + head +
+'</tr></thead><tbody>' + (body || '<tr><td colspan="' + tb.columns.length + '">' +
+esc(t('noData')) + '</td></tr>') + '</tbody></table></div></div>';
+}
+function reportLabels(rep) {
+var labels = { title: t(REPORT_TYPE_KEYS[rep.type]),
+org: state.org.name || t('appName'),
+range: t('dateRangeLabel') + '：' + rep.from + ' ~ ' + rep.to,
+summary: {}, tables: {}, columns: {}};
+Object.keys(REPORT_SUMMARY_KEYS).forEach(function (k) {
+labels.summary[k] = t(REPORT_SUMMARY_KEYS[k]);});
+Object.keys(REPORT_TABLE_KEYS).forEach(function (k) {
+labels.tables[k] = t(REPORT_TABLE_KEYS[k]);});
+Object.keys(REPORT_COL_KEYS).forEach(function (k) {
+labels.columns[k] = t(REPORT_COL_KEYS[k]);});
+return labels;
+}
+function reportSummaryText(rep) {
+var lines = [(state.org.name || t('appName')) + '｜' + t(REPORT_TYPE_KEYS[rep.type]),
+t('dateRangeLabel') + '：' + rep.from + ' ~ ' + rep.to];
+rep.summary.forEach(function (item) {
+lines.push('• ' + t(REPORT_SUMMARY_KEYS[item.key] || item.key) + '：' +
+reportValueText(item));
+});
+rep.tables.forEach(function (tb) {
+if (!tb.rows.length) return;
+lines.push('');
+lines.push('【' + t(REPORT_TABLE_KEYS[tb.id] || tb.id) + '】');
+tb.rows.slice(0, 30).forEach(function (r) {
+lines.push(tb.columns.map(function (c) {
+return reportCellText(c, r[c]);
+}).join('｜'));
+});
+});
+lines.push('');
+lines.push(t('generatedOn') + '：' + C.todayStr() + ' · ' + t('appName') + ' GatherSteward');
+return lines.join('\n');
+}
+function guardPersonal(rep, fn) {
+if (rep.containsPersonal || rep.containsContacts || rep.containsDonorDetail) {
+confirmAction(t('exportPersonalWarn'), fn, t('confirmExport'));
+} else fn();
+}
+function viewReports() {
+var rep = currentReport();
+var presets = [['week', 'rangeWeek'], ['month', 'rangeMonth'],
+['quarter', 'rangeQuarter'], ['year', 'rangeYear'], ['custom', 'rangeCustom']];
+var html = '<h1>' + esc(t('reportCentre')) + '</h1><p class="lead">' +
+esc(t('reportLead')) + '</p>';
+html += '<div class="card"><div class="form-grid">' +
+field(t('orgForReport'), 'reportOrg', state.org.name) +
+'<div class="field"><span style="display:block;margin-bottom:.35rem;font-weight:600">&nbsp;</span>' +
+'<button class="btn" id="saveReportOrgBtn" type="button">' + esc(t('saveOrg')) + '</button></div>' +
+'</div>';
+html += '<div class="field" role="group" aria-label="' + esc(t('rangePreset')) + '">' +
+'<span style="display:block;margin-bottom:.5rem;font-weight:600">' + esc(t('rangePreset')) + '</span>' +
+'<div class="row">' + presets.map(function (pr) {
+return '<button class="btn" type="button" data-report-preset="' + pr[0] +
+'" aria-pressed="' + (reportPreset === pr[0]) + '">' + esc(t(pr[1])) + '</button>';
+}).join('') + '</div></div>';
+html += '<div class="form-grid">' +
+field(t('rangeFrom'), 'reportFrom', rep.from, 'type="date"') +
+field(t('rangeTo'), 'reportTo', rep.to, 'type="date"') + '</div>';
+html += '<div class="field" role="group" aria-label="' + esc(t('reportType')) + '">' +
+'<span style="display:block;margin-bottom:.5rem;font-weight:600">' + esc(t('reportType')) + '</span>' +
+'<div class="report-type-grid">' + C.REPORT_TYPES.map(function (tp) {
+return '<button class="btn report-type-btn" type="button" data-report-type="' + tp +
+'" aria-pressed="' + (reportType === tp) + '">' + esc(t(REPORT_TYPE_KEYS[tp])) + '</button>';
+}).join('') + '</div></div>';
+if (reportType === 'donations') {
+html += checkField(t('includeDonorDetail'), 'reportDonorDetail', reportDonorDetail) +
+'<div class="notice-box" role="note">' + esc(t('donorDetailWarn')) + '</div>';
+}
+if (reportType === 'members') {
+html += checkField(t('includeContacts'), 'reportContacts', reportContacts) +
+'<div class="notice-box" role="note">' + esc(t('contactsWarn')) + '</div>';
+}
+html += '<p class="item-meta">' + esc(t('privacyDefaultNote')) + '</p></div>';
+/* preview */
+html += '<section aria-label="' + esc(t('previewLabel')) + '">' +
+'<div class="card report-head"><div class="item-meta">' +
+esc(state.org.name || t('appName')) + '</div>' +
+'<h2 style="margin:.2rem 0">' + esc(t(REPORT_TYPE_KEYS[rep.type])) + '</h2>' +
+'<div class="item-meta">' + esc(t('dateRangeLabel')) + '：' + esc(rep.from) + ' ~ ' +
+esc(rep.to) + ' · ' + esc(t('generatedOn')) + '：' + esc(C.todayStr()) + '</div>' +
+'<div class="row" style="margin-top:1rem">' +
+'<button class="btn btn-primary" id="exportReportBtn" type="button">' + esc(t('exportReport')) + '</button>' +
+'<button class="btn" id="printReportBtn" type="button">' + esc(t('printPDF')) + '</button>' +
+'<button class="btn btn-accent" id="copyReportBtn" type="button">' + esc(t('copySummary')) + '</button>' +
+'</div></div>';
+html += '<div class="grid grid-3">' + rep.summary.map(function (item) {
+return '<div class="card" style="margin-bottom:0"><div class="card-label">' +
+esc(t(REPORT_SUMMARY_KEYS[item.key] || item.key)) + '</div>' +
+'<div class="big-number">' + esc(reportValueText(item)) + '</div></div>';
+}).join('') + '</div>';
+rep.charts.forEach(function (ch) {
+html += barChart(t(REPORT_TABLE_KEYS[ch.id] || ch.id), ch.data, function (v) {
+if (ch.format === 'money') return C.fmtMoney(v, state.org.currency);
+if (ch.format === 'hours') return v + ' ' + t('hours');
+return String(v);
+});
+});
+rep.tables.forEach(function (tb) { html += reportTableHtml(tb);});
+html += '</section>';
+return html;
+}
+
+/* ---------- AI ---------- */
+var PROVIDERS = [
+{ id: 'ollama', name: 'Ollama（本地）', baseUrl: 'http://localhost:11434/v1', model: 'llama3.1', tier: 'localFirst', steps: '1. ollama.com 下載安裝 2. 終端機 ollama pull llama3.1 3. 本頁揀 Ollama，唔使 Key'},
+{ id: 'lmstudio', name: 'LM Studio（本地）', baseUrl: 'http://localhost:1234/v1', model: 'local-model', tier: 'localFirst', steps: '1. lmstudio.ai 下載 2. 下載模型並 Start Server 3. 本頁揀 LM Studio，唔使 Key'},
+{ id: 'jan', name: 'Jan（本地）', baseUrl: 'http://localhost:1337/v1', model: 'jan-model', tier: 'localFirst', steps: '1. jan.ai 下載 2. 開啟 Local API Server 3. 本頁填 Base URL'},
+{ id: 'gpt4all', name: 'GPT4All（本地）', baseUrl: 'http://localhost:4891/v1', model: 'gpt4all-model', tier: 'localFirst', steps: '1. gpt4all.io 下載 2. Settings 開啟 API Server 3. 本頁填 Base URL'},
+{ id: 'llamacpp', name: 'llama.cpp（本地）', baseUrl: 'http://localhost:8080/v1', model: 'llama', tier: 'localFirst', steps: '1. 下載 llama.cpp 2. llama-server -m model.gguf 3. 本頁填 Base URL'},
+{ id: 'groq', name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', tier: 'freeTier', steps: '1. console.groq.com 註冊（免費唔綁卡）2. API Keys 建立 Key 3. 貼入本頁'},
+{ id: 'openrouter', name: 'OpenRouter（免費模型）', baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct:free', tier: 'freeTier', steps: '1. openrouter.ai 註冊 2. Keys 建立 Key 3. 揀:free 模型唔使綁卡'},
+{ id: 'cohere', name: 'Cohere Trial', baseUrl: 'https://api.cohere.com/compatibility/v1', model: 'command-r', tier: 'freeTier', steps: '1. cohere.com 註冊 Trial 2. 建立 API Key 3. 貼入本頁'},
+{ id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', tier: 'paidOptional', steps: '付費：platform.openai.com 註冊、綁卡、建立 Key。費用自付。'},
+{ id: 'anthropic', name: 'Anthropic Claude', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-3-5-haiku-latest', tier: 'paidOptional', steps: '付費：console.anthropic.com 註冊、綁卡、建立 Key。費用自付。'},
+{ id: 'custom', name: '自訂 Endpoint', baseUrl: '', model: '', tier: 'freeTier', steps: '填任何 OpenAI 相容 Base URL、模型同 Key。'}
+];
+function loadAgents() {
+try {
+var local = JSON.parse(localStorage.getItem(LS_AGENTS) || '[]');
+var sess = JSON.parse(sessionStorage.getItem(SS_AGENTS) || '[]');
+return local.concat(sess);
+} catch (e) { return [];}
+}
+function saveAgents(agents) {
+var local = agents.filter(function (a) { return a.remember;});
+var sess = agents.filter(function (a) { return!a.remember;});
+try {
+localStorage.setItem(LS_AGENTS, JSON.stringify(local));
+sessionStorage.setItem(SS_AGENTS, JSON.stringify(sess));
+} catch (e) { /* ignore */}
+}
+function viewAI() {
+var agents = loadAgents();
+var html = '<h1>' + esc(t('aiTitle')) + '</h1><p class="lead">' + esc(t('aiNote')) + '</p>';
+html += '<div class="card"><h2 style="margin-top:0">' + esc(t('guideTitle')) + '</h2>' +
+'<div class="form-grid">' +
+selectField(t('guidePurpose'), 'gPurpose', [
+{ value: 'notice', label: t('purposeNotice')}, { value: 'copy', label: t('purposeCopy')},
+{ value: 'insight', label: t('purposeInsight')}], 'notice') +
+selectField(t('guideBudget'), 'gBudget', [
+{ value: 'free', label: t('budgetFree')}, { value: 'paid', label: t('budgetPaid')}], 'free') +
+selectField(t('guidePrivacy'), 'gPrivacy', [
+{ value: 'local', label: t('privacyLocal')}, { value: 'cloud', label: t('privacyCloud')}], 'local') +
+'</div><div id="guideResult"></div></div>';
+html += '<div class="row" style="margin-bottom:1.1rem">' +
+'<button class="btn btn-primary btn-big" id="addAgentBtn" type="button"' +
+(agents.length >= 5? ' disabled': '') + '>＋ ' + esc(t('addAgent')) +
+'（' + agents.length + '/5）</button></div>';
+html += '<div class="card">' + (agents.map(function (a, i) {
+var p = PROVIDERS.find(function (x) { return x.id === a.provider;});
+return '<div class="list-item"><div><span class="item-title">' + esc(a.name) + '</span> ' +
+'<span class="badge">' + esc(p? t(p.tier): '') + '</span>' +
+'<div class="item-meta">' + esc(a.baseUrl) + ' · ' + esc(a.model) +
+(a.apiKey? ' · Key ••••' + esc(a.apiKey.slice(-4)): ' · ' + esc(t('localFirst'))) +
+'</div></div><div class="row">' +
+'<button class="btn btn-sm" data-testagent="' + i + '" type="button">' + esc(t('testConn')) + '</button>' +
+'<button class="btn btn-sm btn-danger" data-delagent="' + i + '" type="button">' + esc(t('delete')) + '</button>' +
+'</div></div>';
+}).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+html += '<div class="card"><h2 style="margin-top:0">' + esc(t('purposeInsight')) + '</h2>' +
+'<pre style="white-space:pre-wrap">' + esc(JSON.stringify(C.anonymizedSummary(state), null, 2)) +
+'</pre><p class="item-meta">' + esc(t('previewSend')) + '</p></div>';
+return html;
+}
+function guideRecommend() {
+var purpose = $('select[name="gPurpose"]').value;
+var budget = $('select[name="gBudget"]').value;
+var privacy = $('select[name="gPrivacy"]').value;
+var picks;
+if (privacy === 'local' || purpose === 'insight') picks = ['ollama', 'lmstudio', 'jan'];
+else if (budget === 'free') picks = ['groq', 'openrouter', 'ollama'];
+else picks = ['openai', 'anthropic', 'groq'];
+$('#guideResult').innerHTML = '<h3>' + esc(t('recommend')) + '</h3>' + picks.map(function (id, i) {
+var p = PROVIDERS.find(function (x) { return x.id === id;});
+return '<div class="list-item"><div><span class="item-title">' + (i + 1) + '. ' + esc(p.name) +
+'</span> <span class="badge">' + esc(t(p.tier)) + '</span>' +
+'<div class="item-meta">' + esc(t('applySteps')) + '：' + esc(p.steps) + '</div></div>' +
+'<button class="btn btn-sm btn-primary" data-useprovider="' + p.id + '" type="button">＋</button></div>';
+}).join('');
+$all('[data-useprovider]').forEach(function (b) {
+b.onclick = function () { openAgentForm(b.dataset.useprovider);};
+});
+}
+function openAgentForm(providerId) {
+var p = PROVIDERS.find(function (x) { return x.id === providerId;}) || PROVIDERS[0];
+openModal(t('addAgent'),
+selectField(t('provider'), 'provider', PROVIDERS.map(function (x) {
+return { value: x.id, label: x.name + '（' + t(x.tier) + '）'};
+}), p.id) +
+field(t('agentName'), 'name', p.name) +
+field(t('baseUrl'), 'baseUrl', p.baseUrl) +
+field(t('model'), 'model', p.model) +
+field(t('apiKey'), 'apiKey', '', 'type="password" autocomplete="off"') +
+checkField(t('rememberKey'), 'remember', false) +
+'<p class="item-meta" id="providerSteps">' + esc(p.steps) + '</p>',
+function (d) {
+var agents = loadAgents();
+if (agents.length >= 5) { toast(t('error')); return false;}
+agents.push({ name: d.name || d.provider, provider: d.provider, baseUrl: d.baseUrl,
+model: d.model, apiKey: d.apiKey, remember: d.remember});
+saveAgents(agents); render(); toast(t('saved'));
+});
+var sel = $('select[name="provider"]');
+sel.onchange = function () {
+var np = PROVIDERS.find(function (x) { return x.id === sel.value;});
+$('input[name="name"]').value = np.name;
+$('input[name="baseUrl"]').value = np.baseUrl;
+$('input[name="model"]').value = np.model;
+$('#providerSteps').textContent = np.steps;
+};
+var keyInput = $('input[name="apiKey"]');
+keyInput.onchange = function () {
+var guess = C.guessProvider(keyInput.value);
+if (guess && guess!== 'custom' && PROVIDERS.some(function (x) { return x.id === guess;})) {
+sel.value = guess; sel.onchange();
+}
+};
+}
+function aiChat(agent, prompt) {
+var url = agent.baseUrl.replace(/\/$/, '') + '/chat/completions';
+var headers = { 'Content-Type': 'application/json'};
+if (agent.apiKey) headers.Authorization = 'Bearer ' + agent.apiKey;
+return fetch(url, {
+method: 'POST', headers: headers,
+body: JSON.stringify({ model: agent.model,
+messages: [{ role: 'user', content: prompt}], temperature: 0.6})
+}).then(function (r) {
+if (!r.ok) throw new Error('HTTP ' + r.status);
+return r.json();
+}).then(function (j) {
+return j.choices && j.choices[0] && j.choices[0].message
+? j.choices[0].message.content: '';
+});
+}
+function polishNotice(notice) {
+var agents = loadAgents();
+if (!agents.length) { view = 'ai'; render(); toast(t('aiNote')); return;}
+var prompt = '請用繁體中文（香港用字）潤飾以下教會／機構通告，保持原意、溫暖清晰、唔好加新資料：\n\n' +
+notice.title + '\n' + notice.body;
+openModal(t('previewSend'),
+'<p class="item-meta">' + esc(agents[0].name) + ' · ' + esc(agents[0].baseUrl) + '</p>' +
+'<pre style="white-space:pre-wrap">' + esc(prompt) + '</pre>',
+function () {
+toast(t('aiWorking'));
+aiChat(agents[0], prompt).then(function (text) {
+if (text) { notice.body = text.trim(); save(); render(); toast(t('saved'));}
+else toast(t('aiFail'));
+}).catch(function () { toast(t('aiFail'));});
+});
+var submit = $('#modalForm button[type="submit"]');
+if (submit) submit.textContent = t('confirmSend');
+}
+
+/* ---------- settings ---------- */
+function viewSettings() {
+var s = state.settings;
+return '<h1>' + esc(t('settingsTitle')) + '</h1>' +
+'<div class="card"><div class="form-grid">' +
+field(t('orgName'), 'orgName', state.org.name) +
+field(t('currency'), 'currency', state.org.currency) +
+selectField(t('fontSize'), 'fontScale', [
+{ value: '1', label: t('fontNormal')}, { value: '1.15', label: t('fontLarge')},
+{ value: '1.35', label: t('fontXL')}], String(s.fontScale)) +
+field(t('idleLock'), 'idleLockMin', s.idleLockMin, 'type="number" min="0" max="120"') +
+'</div>' +
+checkField(t('highContrast'), 'contrast', s.contrast) +
+checkField(t('reducedMotion'), 'reducedMotion', s.reducedMotion) +
+checkField(t('hideAmounts'), 'hideAmounts', s.hideAmounts) +
+checkField(t('lockSensitive'), 'lockSensitive', s.lockSensitive) +
+'<div class="row"><button class="btn btn-primary btn-big" id="saveSettingsBtn" type="button">' +
+esc(t('save')) + '</button>' +
+'<button class="btn btn-big" id="readAloudBtn" type="button">🔊 ' + esc(t('readAloud')) + '</button></div></div>' +
+'<div class="card"><h2 style="margin-top:0">' + esc(t('pinTitle')) + '</h2>' +
+'<p class="item-meta">' + esc(t('pinNote')) + '</p>' +
+'<div class="row"><input id="pinInput" type="password" inputmode="numeric" maxlength="8" ' +
+'placeholder="PIN" style="max-width:200px" aria-label="PIN">' +
+'<button class="btn btn-primary" id="setPinBtn" type="button">' + esc(t('pinSet')) + '</button>' +
+(s.pinHash? '<button class="btn btn-danger" id="removePinBtn" type="button">' +
+esc(t('pinRemove')) + '</button><button class="btn" id="lockNowBtn" type="button">' +
+esc(t('lockNow')) + '</button>': '') + '</div></div>' +
+'<div class="card"><h2 style="margin-top:0">' + esc(t('dataTitle')) + '</h2>' +
+'<div class="row">' +
+'<button class="btn btn-primary" id="backupBtn" type="button">' + esc(t('backupExport')) + '</button>' +
+'<label class="btn" style="display:inline-flex;align-items:center">' + esc(t('backupImport')) +
+'<input type="file" id="importFile" accept=".json,application/json" hidden></label>' +
+'<button class="btn" id="demoBtn2" type="button">' + esc(t('loadDemo')) + '</button>' +
+'<button class="btn btn-danger" id="clearAllBtn" type="button">' + esc(t('clearAll')) + '</button>' +
+'</div><p class="item-meta">' + esc(t('privacyNote')) + '</p></div>';
+}
+
+/* ---------- demo data ---------- */
+function loadDemo() {
+snapshot();
+var today = C.todayStr();
+var names = [['陳小明', '青年團契'], ['李美玲', '婦女團契'], ['黃志強', '弟兄團契'],
+['張小芬', '婦女團契'], ['劉家豪', '青年團契'], ['何嘉欣', '兒童主日學'],
+['吳子健', '弟兄團契'], ['周詠詩', '詩班']];
+names.forEach(function (n, i) {
+if (state.members.some(function (m) { return m.name === n[0];})) return;
+state.seq.member = (state.seq.member || 0) + 1;
+state.members.push({ id: 'demo-mem-' + i, code: C.memberCode(state.seq.member),
+name: n[0], phone: '9' + (1000000 + i * 137), email: '', group: n[1], tags: [],
+consent: true, emergency: '', childNote: i === 5? '由媽媽接送': '',
+isChild: i === 5, note: '示範', createdAt: new Date().toISOString()});
+});
+var ev1 = { id: 'demo-ev-1', title: '主日崇拜', date: C.addDays(today, 2), time: '10:00',
+endTime: '11:30', venue: '禮堂', capacity: 0, desc: '示範活動', fields: '', recurrence: 'weekly'};
+var ev2 = { id: 'demo-ev-2', title: '社區探訪日', date: C.addDays(today, 6), time: '14:00',
+endTime: '16:30', venue: '社區中心', capacity: 3, desc: '探訪長者，名額有限',
+fields: '飲食需要\n交通安排', recurrence: 'none'};
+[ev1, ev2].forEach(function (e) {
+if (!eventById(e.id)) state.events.push(e);
+});
+state.members.slice(0, 5).forEach(function (m) {
+C.register(state, ev2.id, { memberId: m.id, name: m.name, phone: m.phone});
+});
+if (!state.shifts.some(function (s) { return s.id === 'demo-shift-1';})) {
+state.shifts.push({ id: 'demo-shift-1', title: '主日崇拜', role: '招待',
+date: ev1.date, time: '09:15', endTime: '11:45', needed: 3,
+assignees: state.members.slice(0, 1).map(function (m) { return m.id;}), note: '示範'});
+state.shifts.push({ id: 'demo-shift-2', title: '主日崇拜', role: '音響',
+date: ev1.date, time: '09:00', endTime: '12:00', needed: 1, assignees: [], note: '示範'});
+}
+if (!state.donations.length) {
+state.donations.push({ id: 'demo-don-1', date: today, donor: '陳小明', anonymous: false,
+fund: '常費', method: '轉數快 FPS', amount: 1000,
+receiptNo: C.nextReceiptNo(state, today.slice(0, 4)),
+verifiedBy: '司庫', status: 'verified', note: '示範'});
+state.donations.push({ id: 'demo-don-2', date: today, donor: '', anonymous: true,
+fund: '宣教', method: '現金', amount: 500,
+receiptNo: C.nextReceiptNo(state, today.slice(0, 4)),
+verifiedBy: '', status: 'pending', note: '示範'});
+}
+if (!state.announcements.length) {
+state.announcements.push({ id: 'demo-notice-1', title: '',
+body: '誠邀你今個主日一齊崇拜，上午十時禮堂見！', audience: '',
+status: 'draft', createdAt: new Date().toISOString(), sentAt: ''});
+}
+save(); render(); toast(t('saved'), true);
+}
+
+/* ---------- print ---------- */
+function printHtml(title, inner) {
+$('#printArea').innerHTML = '<h1>' + esc(title) + '</h1>' +
+'<p>' + esc(state.org.name || t('appName')) + ' · ' + esc(C.todayStr()) + '</p>' + inner;
+window.print();
+}
+
+/* ---------- render + wiring ---------- */
+var VIEWS = { today: viewToday, events: viewEvents, checkin: viewCheckin,
+members: viewMembers, donations: viewDonations, volunteers: viewVolunteers,
+notices: viewNotices, reports: viewReports, ai: viewAI, settings: viewSettings};
+
+function sensitiveLocked() {
+return state.settings.pinHash && state.settings.lockSensitive &&!unlocked &&
+(view === 'donations' || view === 'members' || view === 'reports');
+}
+function render() {
+renderChrome();
+if (sensitiveLocked()) { showLock(); return;}
+$('#main').innerHTML = VIEWS[view]();
+wire();
+resetIdle();
+}
+function on(sel, fn) { $all(sel).forEach(function (el) { el.onclick = function () { fn(el);};});}
+
+function wire() {
+on('[data-goto]', function (el) { view = el.dataset.goto; render();});
+on('[data-reg]', function (el) { openRegisterForm(eventById(el.dataset.reg));});
+on('[data-checkin]', function (el) { checkinEventId = el.dataset.checkin; view = 'checkin'; render();});
+var demoBtn = $('#demoBtn'); if (demoBtn) demoBtn.onclick = loadDemo;
+var demoBtn2 = $('#demoBtn2'); if (demoBtn2) demoBtn2.onclick = loadDemo;
+var fe = $('#firstEventBtn'); if (fe) fe.onclick = function () { openEventForm(null);};
+var qe = $('#quickEvent'); if (qe) qe.onclick = function () { openEventForm(null);};
+var ae = $('#addEventBtn'); if (ae) ae.onclick = function () { openEventForm(null);};
+on('[data-editevent]', function (el) { openEventForm(eventById(el.dataset.editevent));});
+on('[data-dupevent]', function (el) {
+var ev = eventById(el.dataset.dupevent);
+var copy = JSON.parse(JSON.stringify(ev));
+copy.id = C.uid('ev'); copy.date = C.addDays(ev.date, 7);
+state.events.push(copy); save(); render(); toast(t('saved'));
+});
+on('[data-delevent]', function (el) {
+confirmAction(t('confirmDelete'), function () {
+snapshot();
+state.events = state.events.filter(function (e) { return e.id!== el.dataset.delevent;});
+state.registrations = state.registrations.filter(function (r) { return r.eventId!== el.dataset.delevent;});
+save(); render(); toast(t('deleted'), true);
+});
+});
+on('[data-cancelreg]', function (el) {
+var res = C.cancelRegistration(state, el.dataset.cancelreg);
+save(); render();
+toast(res.promoted? t('promoted') + '：' + res.promoted.name: t('cancelled'));
+});
+/* check-in */
+var ces = $('#checkinEventSel');
+if (ces) ces.onchange = function () { checkinEventId = ces.value; render();};
+var codeBtn = $('#codeBtn');
+if (codeBtn) codeBtn.onclick = function () {
+var res = C.checkinByCode(state, checkinEventId, $('#codeInput').value);
+if (!res.ok) toast(t(res.error === 'not-registered'? 'notRegistered': 'codeNotFound'));
+else { save(); render(); toast(t('present') + '：' + res.registration.name);}
+};
+on('[data-mark]', function (el) {
+var parts = el.dataset.mark.split(':');
+C.checkin(state, parts[0], parts[1]); save(); render();
+});
+var wi = $('#walkInBtn');
+if (wi) wi.onclick = function () {
+var name = $('#walkInName').value.trim();
+if (!name) { toast(t('required')); return;}
+var res = C.register(state, checkinEventId,
+{ name: name, phone: $('#walkInPhone').value.trim()});
+if (res.ok && res.registration.status === 'confirmed') {
+C.checkin(state, res.registration.id, 'present');
+}
+save(); render(); toast(res.waitlisted? t('waitlist'): t('present'));
+};
+var ps = $('#printSheetBtn');
+if (ps) ps.onclick = function () {
+var ev = eventById(checkinEventId);
+var regs = state.registrations.filter(function (r) {
+return r.eventId === ev.id && r.status === 'confirmed';
+});
+printHtml(t('printSheet') + ' · ' + ev.title,
+'<p>' + esc(ev.date) + ' ' + esc(ev.time) + ' ' + esc(ev.venue) + '</p><table><tr><th>' +
+esc(t('name')) + '</th><th>' + esc(t('memberCode')) + '</th><th>' + esc(t('present')) +
+'</th><th>' + esc(t('note')) + '</th></tr>' + regs.map(function (r) {
+var m = r.memberId? memberById(r.memberId): null;
+return '<tr><td>' + esc(r.name) + '</td><td>' + esc(m? m.code: '') +
+'</td><td>' + esc(r.checkin? t(r.checkin): '☐') + '</td><td></td></tr>';
+}).join('') + '</table>');
+};
+/* members */
+var ms = $('#memberSearch');
+if (ms) ms.oninput = function () {
+memberQuery = ms.value;
+var pos = ms.selectionStart;
+render();
+var again = $('#memberSearch');
+again.focus(); again.setSelectionRange(pos, pos);
+};
+var mg = $('#memberGroupSel');
+if (mg) mg.onchange = function () { memberGroup = mg.value; render();};
+var am = $('#addMemberBtn'); if (am) am.onclick = function () { openMemberForm(null);};
+on('[data-editmember]', function (el) { openMemberForm(memberById(el.dataset.editmember));});
+on('[data-delmember]', function (el) {
+confirmAction(t('confirmDelete'), function () {
+snapshot();
+state.members = state.members.filter(function (m) { return m.id!== el.dataset.delmember;});
+save(); render(); toast(t('deleted'), true);
+});
+});
+var em = $('#exportMembersBtn');
+if (em) em.onclick = function () {
+var rows = [['code', 'name', 'phone', 'email', 'group', 'tags', 'consent']].concat(
+state.members.map(function (m) {
+return [m.code, m.name, m.phone, m.email, m.group, (m.tags || []).join(';'), m.consent? 'yes': 'no'];
+}));
+download('members.csv', '\uFEFF' + C.toCSV(rows), 'text/csv;charset=utf-8');
+};
+var imf = $('#importMembersFile');
+if (imf) imf.onchange = function () {
+var file = imf.files[0]; if (!file) return;
+file.text().then(function (text) {
+var res = C.membersFromCSV(text, state.seq.member || 0);
+state.members = state.members.concat(res.members);
+state.seq.member = res.seq;
+save(); render(); toast(t('saved') + ' +' + res.members.length);
+});
+};
+/* donations */
+var ad = $('#addDonationBtn'); if (ad) ad.onclick = openDonationForm;
+var ed = $('#exportDonationsBtn');
+if (ed) ed.onclick = function () {
+var rows = [['date', 'donor', 'fund', 'method', 'amount', 'receiptNo', 'status', 'verifiedBy']]
+.concat(state.donations.map(function (d) {
+return [d.date, d.anonymous? t('anonymous'): d.donor, d.fund, d.method,
+d.amount, d.receiptNo, d.status, d.verifiedBy];
+}));
+download('donations.csv', '\uFEFF' + C.toCSV(rows), 'text/csv;charset=utf-8');
+};
+on('[data-verifydon]', function (el) {
+openModal(t('verified'), field(t('verifiedBy') + ' *', 'verifiedBy', '', 'required'),
+function (d) {
+var don = state.donations.find(function (x) { return x.id === el.dataset.verifydon;});
+don.status = 'verified'; don.verifiedBy = d.verifiedBy;
+save(); render(); toast(t('saved'));
+});
+});
+on('[data-receipt]', function (el) {
+var d = state.donations.find(function (x) { return x.id === el.dataset.receipt;});
+printHtml(t('printReceipt'),
+'<table><tr><th>' + esc(t('receiptNo')) + '</th><td>' + esc(d.receiptNo) + '</td></tr>' +
+'<tr><th>' + esc(t('date')) + '</th><td>' + esc(d.date) + '</td></tr>' +
+'<tr><th>' + esc(t('donor')) + '</th><td>' + esc(d.anonymous? t('anonymous'): d.donor) + '</td></tr>' +
+'<tr><th>' + esc(t('fund')) + '</th><td>' + esc(d.fund) + '</td></tr>' +
+'<tr><th>' + esc(t('amount')) + '</th><td>' + esc(C.fmtMoney(d.amount, state.org.currency)) + '</td></tr></table>' +
+'<p>' + esc(t('thanksLetter')) + '：多謝你嘅奉獻支持！</p><p>' + esc(t('donationDisclaimer')) + '</p>');
+});
+on('[data-deldon]', function (el) {
+confirmAction(t('confirmDelete'), function () {
+snapshot();
+state.donations = state.donations.filter(function (d) { return d.id!== el.dataset.deldon;});
+save(); render(); toast(t('deleted'), true);
+});
+});
+/* volunteers */
+var ash = $('#addShiftBtn'); if (ash) ash.onclick = function () { openShiftForm(null);};
+on('[data-editshift]', function (el) {
+openShiftForm(state.shifts.find(function (s) { return s.id === el.dataset.editshift;}));
+});
+on('[data-delshift]', function (el) {
+confirmAction(t('confirmDelete'), function () {
+snapshot();
+state.shifts = state.shifts.filter(function (s) { return s.id!== el.dataset.delshift;});
+save(); render(); toast(t('deleted'), true);
+});
+});
+on('[data-remindshift]', function (el) {
+var s = state.shifts.find(function (x) { return x.id === el.dataset.remindshift;});
+var names = (s.assignees || []).map(function (id) {
+var m = memberById(id); return m? m.name: '';
+}).filter(Boolean).join('、');
+copyText('' + s.title + ' · ' + s.role + '\n日期：' + s.date + ' ' +
+s.time + '–' + s.endTime + '\n義工：' + names + '\n多謝你嘅服侍，請準時到場。');
+});
+var pr = $('#printRosterBtn');
+if (pr) pr.onclick = function () {
+printHtml(t('printRoster'), '<table><tr><th>' + esc(t('date')) + '</th><th>' +
+esc(t('eventTitle')) + '</th><th>' + esc(t('role')) + '</th><th>' + esc(t('assignees')) +
+'</th></tr>' + state.shifts.map(function (s) {
+return '<tr><td>' + esc(s.date) + ' ' + esc(s.time) + '</td><td>' + esc(s.title) +
+'</td><td>' + esc(s.role) + '</td><td>' + esc((s.assignees || []).map(function (id) {
+var m = memberById(id); return m? m.name: id;
+}).join('、')) + '</td></tr>';
+}).join('') + '</table>');
+};
+var es = $('#exportShiftsBtn');
+if (es) es.onclick = function () {
+var rows = [['date', 'time', 'endTime', 'title', 'role', 'needed', 'assignees']]
+.concat(state.shifts.map(function (s) {
+return [s.date, s.time, s.endTime, s.title, s.role, s.needed,
+(s.assignees || []).map(function (id) {
+var m = memberById(id); return m? m.name: id;
+}).join(';')];
+}));
+download('roster.csv', '\uFEFF' + C.toCSV(rows), 'text/csv;charset=utf-8');
+};
+/* notices */
+var an = $('#addNoticeBtn'); if (an) an.onclick = function () { openNoticeForm(null);};
+on('[data-template]', function (el) { openNoticeForm(null, TEMPLATES[el.dataset.template]);});
+on('[data-copynotice]', function (el) {
+var n = state.announcements.find(function (x) { return x.id === el.dataset.copynotice;});
+copyText(n.title + '\n' + n.body);
+});
+on('[data-sentnotice]', function (el) {
+var n = state.announcements.find(function (x) { return x.id === el.dataset.sentnotice;});
+n.status = 'sent'; n.sentAt = new Date().toISOString();
+save(); render(); toast(t('saved'));
+});
+on('[data-editnotice]', function (el) {
+openNoticeForm(state.announcements.find(function (x) { return x.id === el.dataset.editnotice;}));
+});
+on('[data-polishnotice]', function (el) {
+polishNotice(state.announcements.find(function (x) { return x.id === el.dataset.polishnotice;}));
+});
+on('[data-delnotice]', function (el) {
+confirmAction(t('confirmDelete'), function () {
+snapshot();
+state.announcements = state.announcements.filter(function (n) { return n.id!== el.dataset.delnotice;});
+save(); render(); toast(t('deleted'), true);
+});
+});
+/* reports */
+on('[data-report-preset]', function (el) {
+reportPreset = el.dataset.reportPreset;
+if (reportPreset !== 'custom') { reportFrom = ''; reportTo = '';}
+render();
+});
+on('[data-report-type]', function (el) { reportType = el.dataset.reportType; render();});
+['reportFrom', 'reportTo'].forEach(function (name) {
+var inp = $('input[name="' + name + '"]');
+if (inp) inp.onchange = function () {
+if (name === 'reportFrom') reportFrom = inp.value; else reportTo = inp.value;
+reportPreset = 'custom'; render();
+};
+});
+var rdd = $('input[name="reportDonorDetail"]');
+if (rdd) rdd.onchange = function () { reportDonorDetail = rdd.checked; render();};
+var rct = $('input[name="reportContacts"]');
+if (rct) rct.onchange = function () { reportContacts = rct.checked; render();};
+var sro = $('#saveReportOrgBtn');
+if (sro) sro.onclick = function () {
+state.org.name = $('input[name="reportOrg"]').value.trim();
+save(); render(); toast(t('saved'));
+};
+var er = $('#exportReportBtn');
+if (er) er.onclick = function () {
+var rep = currentReport();
+guardPersonal(rep, function () {
+download('gathersteward-' + rep.type + '-report-' + rep.from + '_' + rep.to + '.csv',
+C.reportToCSV(rep, reportLabels(rep)), 'text/csv;charset=utf-8');
+});
+};
+var prep = $('#printReportBtn');
+if (prep) prep.onclick = function () {
+var rep = currentReport();
+guardPersonal(rep, function () {
+var inner = '<p>' + esc(t('dateRangeLabel')) + '：' + esc(rep.from) + ' ~ ' +
+esc(rep.to) + ' · ' + esc(t('generatedOn')) + '：' + esc(C.todayStr()) + '</p>' +
+'<h2>' + esc(t('summaryLabel')) + '</h2><table><tbody>' +
+rep.summary.map(function (item) {
+return '<tr><th>' + esc(t(REPORT_SUMMARY_KEYS[item.key] || item.key)) +
+'</th><td>' + esc(reportValueText(item)) + '</td></tr>';
+}).join('') + '</tbody></table>' +
+rep.tables.map(function (tb) {
+return '<h2>' + esc(t(REPORT_TABLE_KEYS[tb.id] || tb.id)) + '</h2><table><thead><tr>' +
+tb.columns.map(function (c) {
+return '<th>' + esc(t(REPORT_COL_KEYS[c] || c)) + '</th>';
+}).join('') + '</tr></thead><tbody>' +
+(tb.rows.map(function (r) {
+return '<tr>' + tb.columns.map(function (c) {
+return '<td>' + esc(reportCellText(c, r[c])) + '</td>';
+}).join('') + '</tr>';
+}).join('') || '<tr><td>' + esc(t('noData')) + '</td></tr>') +
+'</tbody></table>';
+}).join('');
+printHtml(t(REPORT_TYPE_KEYS[rep.type]), inner);
+});
+};
+var crb = $('#copyReportBtn');
+if (crb) crb.onclick = function () {
+var rep = currentReport();
+guardPersonal(rep, function () { copyText(reportSummaryText(rep));});
+};
+/* AI */
+if ($('#guideResult')) {
+guideRecommend();
+['gPurpose', 'gBudget', 'gPrivacy'].forEach(function (name) {
+$('select[name="' + name + '"]').onchange = guideRecommend;
+});
+}
+var aa = $('#addAgentBtn'); if (aa) aa.onclick = function () { openAgentForm('ollama');};
+on('[data-delagent]', function (el) {
+var agents = loadAgents();
+agents.splice(+el.dataset.delagent, 1);
+saveAgents(agents); render(); toast(t('deleted'));
+});
+on('[data-testagent]', function (el) {
+var agent = loadAgents()[+el.dataset.testagent];
+toast(t('aiWorking'));
+aiChat(agent, '回覆「OK」兩個字就得。').then(function (text) {
+toast(text? '✓ ' + text.slice(0, 40): t('aiFail'));
+}).catch(function () { toast(t('aiFail'));});
+});
+/* settings */
+var ss = $('#saveSettingsBtn');
+if (ss) ss.onclick = function () {
+state.org.name = $('input[name="orgName"]').value.trim();
+state.org.currency = $('input[name="currency"]').value.trim() || 'HK$';
+state.settings.fontScale = parseFloat($('select[name="fontScale"]').value) || 1;
+state.settings.idleLockMin = Math.max(0, parseInt($('input[name="idleLockMin"]').value, 10) || 0);
+state.settings.contrast = $('input[name="contrast"]').checked;
+state.settings.reducedMotion = $('input[name="reducedMotion"]').checked;
+state.settings.hideAmounts = $('input[name="hideAmounts"]').checked;
+state.settings.lockSensitive = $('input[name="lockSensitive"]').checked;
+save(); render(); toast(t('saved'));
+};
+var ra = $('#readAloudBtn');
+if (ra) ra.onclick = function () {
+if (!('speechSynthesis' in window)) { toast(t('error')); return;}
+var u = new SpeechSynthesisUtterance($('#main').innerText.slice(0, 800));
+u.lang = 'zh-HK'; u.rate = 0.95;
+speechSynthesis.cancel(); speechSynthesis.speak(u);
+};
+var sp = $('#setPinBtn');
+if (sp) sp.onclick = function () {
+var pin = $('#pinInput').value.trim();
+if (!/^\d{4,8}$/.test(pin)) { toast(t('required')); return;}
+state.settings.pinHash = C.hashPin(pin);
+unlocked = true; save(); render(); toast(t('saved'));
+};
+var rp = $('#removePinBtn');
+if (rp) rp.onclick = function () {
+state.settings.pinHash = ''; unlocked = true; save(); render(); toast(t('saved'));
+};
+var ln = $('#lockNowBtn'); if (ln) ln.onclick = function () { unlocked = false; showLock();};
+var bk = $('#backupBtn');
+if (bk) bk.onclick = function () {
+download('gathersteward-backup-' + C.todayStr() + '.json',
+JSON.stringify(C.exportData(state), null, 2), 'application/json');
+};
+var imp = $('#importFile');
+if (imp) imp.onchange = function () {
+var file = imp.files[0]; if (!file) return;
+file.text().then(function (text) {
+try {
+var v = C.validateImport(JSON.parse(text));
+if (!v.ok) { toast(t('error') + '：' + v.error); return;}
+snapshot();
+var keepLang = lang(), keepMode = mode();
+state = v.state;
+state.settings.lang = keepLang; state.settings.mode = keepMode;
+unlocked = true; save(); render(); toast(t('saved'), true);
+} catch (e) { toast(t('error'));}
+});
+};
+var ca = $('#clearAllBtn');
+if (ca) ca.onclick = function () {
+confirmAction(t('confirmClear'), function () {
+snapshot();
+var keep = { lang: lang(), mode: mode()};
+state = C.emptyState();
+state.settings.lang = keep.lang; state.settings.mode = keep.mode;
+unlocked = true; save(); render(); toast(t('deleted'), true);
+});
+};
+}
+
+/* ---------- lock / idle ---------- */
+function showLock() {
+$('#lockTitle').textContent = t('pinEnter');
+$('#lockError').textContent = '';
+$('#lockPin').value = '';
+$('#lockScreen').hidden = false;
+$('#lockPin').focus();
+}
+$('#lockForm').addEventListener('submit', function (e) {
+e.preventDefault();
+if (C.hashPin($('#lockPin').value.trim()) === state.settings.pinHash) {
+unlocked = true;
+$('#lockScreen').hidden = true;
+render();
+} else {
+$('#lockError').textContent = t('pinWrong');
+}
+});
+function resetIdle() {
+clearTimeout(idleTimer);
+var mins = state.settings.idleLockMin;
+if (mins > 0 && state.settings.pinHash) {
+idleTimer = setTimeout(function () { unlocked = false; showLock();}, mins * 60000);
+}
+}
+['click', 'keydown', 'touchstart'].forEach(function (ev) {
+document.addEventListener(ev, resetIdle, { passive: true});
+});
+
+/* ---------- boot ---------- */
+$('#langSel').onchange = function () {
+state.settings.lang = this.value; save(); render();
+};
+$('#modeBtn').onclick = function () {
+state.settings.mode = isAdv()? 'general': 'advanced';
+save(); render();
+toast(isAdv()? t('advancedMode'): t('generalMode'));
+};
+$('#lockBtn').onclick = function () { unlocked = false; showLock();};
+
+if (location.search.indexOf('autotest=1') >= 0) {
+window.__GS_AUTOTEST__ = function () {
+var s = C.emptyState();
+s.events.push({ id: 'e1', title: 'T', date: C.todayStr(), time: '10:00', capacity: 1});
+var r1 = C.register(s, 'e1', { name: 'A'});
+var r2 = C.register(s, 'e1', { name: 'B'});
+var c = C.cancelRegistration(s, r1.registration.id);
+var rep = C.buildReport(s, 'summary', { from: C.todayStr(), to: C.todayStr()});
+return { ok: r1.ok && r2.waitlisted &&!!c.promoted && rep.summary.length > 0, version: C.VERSION};
+};
+}
+if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+navigator.serviceWorker.register('sw.js').catch(function () { /* offline optional */});
+}
+render();
+if (state.settings.pinHash &&!unlocked) showLock();
+})();

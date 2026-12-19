@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>聚好管家 GatherSteward — 教會／機構活動管理</title>
+<meta name="description" content="報名、點名、奉獻紀錄、義工排班、通告。本機優先、零廣告、三語、一般／進階雙模式。">
+<meta name="theme-color" content="#1d5c4d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content / 跳到內容</a>
+<header class="topbar">
+  <div class="brand">
+    <img src="assets/icon-192.png" alt="" width="44" height="44">
+    <div>
+      <div class="brand-name" id="brandName">聚好管家</div>
+      <div class="brand-sub" id="brandSub">教會／機構活動管理</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <label class="sr-only" for="langSel">Language</label>
+    <select id="langSel" aria-label="Language">
+      <option value="zh-Hant">繁體</option>
+      <option value="zh-Hans">简体</option>
+      <option value="en">English</option>
+    </select>
+    <button id="modeBtn" class="btn btn-ghost" type="button"></button>
+    <button id="lockBtn" class="btn btn-ghost" type="button" hidden>🔒</button>
+  </div>
+</header>
+<nav id="mainNav" class="main-nav" aria-label="Main"></nav>
+<main id="main" class="main" tabindex="-1"></main>
+<footer class="footer" id="footerNote"></footer>
+
+<div id="modalRoot"></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<div id="lockScreen" class="lock-screen" hidden>
+  <form id="lockForm" class="lock-card">
+    <img src="assets/icon-192.png" alt="" width="72" height="72">
+    <h2 id="lockTitle">輸入 PIN 解鎖</h2>
+    <input id="lockPin" type="password" inputmode="numeric" autocomplete="current-password"
+      aria-label="PIN" maxlength="8">
+    <p id="lockError" class="error" role="alert"></p>
+    <button class="btn btn-primary btn-big" type="submit">OK</button>
+  </form>
+</div>
+<div id="printArea" class="print-area" aria-hidden="true"></div>
+
+<script src="js/core.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
