@@ -124,3 +124,10 @@ body.contrast .notice-box{background:#fff;border-color:#555}
   .print-area table{width:100%;border-collapse:collapse}
   .print-area th,.print-area td{border:1px solid #888;padding:6px;text-align:left}
 }
+
+/* v1.2.0 */
+.warn-box{border-color:#d97706;background:#fff7e6}
+body.contrast .warn-box{background:#000;color:#fff;border-color:#ff0}
+.barcode-box{text-align:center;padding:1rem;background:#fff;border-radius:12px}
+.barcode-text{font-family:ui-monospace,monospace;letter-spacing:.25em;margin-top:.4rem;color:#111}
+.notice-box ul{margin:.5rem 0;padding-left:1.4rem}

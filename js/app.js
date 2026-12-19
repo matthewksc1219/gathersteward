@@ -196,6 +196,19 @@ html += '<div class="notice-box"><strong>' + esc(t('firstRun')) + '</strong>' +
 '<button class="btn btn-accent btn-big" id="demoBtn" type="button">' + esc(t('loadDemo')) + '</button>' +
 '<button class="btn btn-big" id="firstEventBtn" type="button">' + esc(t('addEvent')) + '</button></div></div>';
 }
+var bk = C.backupStatus(state, today);
+if (bk.overdue) {
+html += '<div class="notice-box warn-box" role="alert"><strong>⚠ ' + esc(t('backupOverdue')) +
+'</strong> <span>' + esc(t('lastBackup')) + '：' +
+esc(bk.never? t('neverBackedUp'): bk.lastBackupAt.slice(0, 10) + '（' + bk.daysSince + ' ' + t('daysAgo') + '）') +
+'</span> <button class="btn btn-sm btn-primary" id="backupNowBtn" type="button">' +
+esc(t('backupNow')) + '</button></div>';
+}
+var pendSwaps = (state.swapRequests || []).filter(function (w) { return w.status === 'pending';}).length;
+if (pendSwaps) {
+html += '<div class="notice-box"><strong>' + esc(t('pendingSwaps')) + '：' + pendSwaps +
+'</strong> <button class="btn btn-sm" data-goto="volunteers" type="button">' + esc(t('viewAll')) + '</button></div>';
+}
 html += '<div class="grid grid-3">' +
 statCard(t('upcomingEvents'), upcoming.length, 'events') +
 statCard(t('pendingRegs') + '（' + t('waitlist') + '）', waitlist, 'events') +
@@ -352,7 +365,9 @@ esc(e.date + ' ' + e.title) + '</option>';
 '<div class="row"><input id="codeInput" placeholder="' + esc(t('codeCheckin')) +
 '" style="flex:1;min-width:200px" aria-label="' + esc(t('codeCheckin')) + '">' +
 '<button class="btn btn-primary btn-big" id="codeBtn" type="button">' + esc(t('present')) + '</button>' +
-'<button class="btn" id="printSheetBtn" type="button">' + esc(t('printSheet')) + '</button></div></div>';
+'<button class="btn btn-accent btn-big" id="scanBtn" type="button">📷 ' + esc(t('scanCode')) + '</button>' +
+'<button class="btn" id="printSheetBtn" type="button">' + esc(t('printSheet')) + '</button></div>' +
+'<p class="item-meta">' + esc(t('barcodeNote')) + '</p></div>';
 var ev = eventById(checkinEventId);
 if (!ev) return html + '<div class="card"><p>' + esc(t('noData')) + '</p></div>';
 var stats = C.attendanceStats(state, ev.id);
@@ -375,6 +390,30 @@ return '<button class="btn btn-sm" data-mark="' + r.id + ':' + s + '" aria-press
 (r.checkin === s) + '" type="button">' + esc(t(s)) + '</button>';
 }).join('') + '</div></div>';
 }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+var pickups = C.pickupList(state, ev.id);
+if (pickups.length) {
+var unverified = pickups.filter(function (x) { return x.checkedIn && x.pickupStatus!== 'verified';}).length;
+html += '<div class="card"><h2 style="margin-top:0">' + esc(t('pickupTitle')) +
+(unverified? ' <span class="badge badge-warn">' + esc(t('pickupUnverified')) + ' ' + unverified + '</span>': '') +
+'</h2><div class="notice-box">' + esc(t('pickupNote')) + '</div>' +
+pickups.map(function (x) {
+return '<div class="list-item"><div><span class="item-title">' + esc(x.name) + '</span> ' +
+'<span class="badge">' + esc(x.code) + '</span> ' +
+(x.pickupStatus === 'verified'
+? '<span class="badge badge-ok">✓ ' + esc(t('pickupVerified')) + ' · ' + esc(x.pickupBy) + '</span>'
+: '<span class="badge badge-warn">' + esc(t('pickupUnverified')) + '</span>') +
+'<div class="item-meta">' + esc(t('pickupPersons')) + '：' +
+esc(x.pickupPersons || x.childNote || '—') +
+(x.emergency? ' · ' + esc(t('emergency')) + '：' + esc(x.emergency): '') +
+(x.warning? '<br>⚠ ' + esc(t('pickupWarn')): '') + '</div></div>' +
+'<div class="row">' + (x.pickupStatus === 'verified'
+? '<button class="btn btn-sm" data-clearpickup="' + x.regId + '" type="button">' + esc(t('pickupClear')) + '</button>'
+: '<button class="btn btn-sm btn-primary" data-verifypickup="' + x.regId + '" type="button">' + esc(t('pickupVerify')) + '</button>') +
+'</div></div>';
+}).join('') +
+'<div class="row" style="margin-top:1rem"><button class="btn" id="printPickupBtn" type="button">' +
+esc(t('printPickup')) + '</button></div></div>';
+}
 html += '<div class="card"><h2 style="margin-top:0">' + esc(t('walkIn')) + '</h2>' +
 '<div class="row"><input id="walkInName" placeholder="' + esc(t('name')) +
 '" style="flex:1;min-width:180px" aria-label="' + esc(t('name')) + '">' +
@@ -410,10 +449,12 @@ html += '<div class="card">' + (list.map(function (m) {
 return '<div class="list-item"><div><span class="item-title">' + esc(m.name) + '</span> ' +
 '<span class="badge">' + esc(m.code) + '</span>' +
 (m.group? ' <span class="badge">' + esc(m.group) + '</span>': '') +
+(m.family? ' <span class="badge">' + esc(t('family')) + '：' + esc(m.family) + '</span>': '') +
 (m.isChild? ' <span class="badge badge-warn">' + esc(t('isChild')) + '</span>': '') +
 '<div class="item-meta">' + esc([m.phone, m.email].filter(Boolean).join(' · ')) +
 (m.consent? '': ' · ⚠ ' + esc(t('consent'))) + '</div></div>' +
-'<div class="row"><button class="btn btn-sm" data-editmember="' + m.id + '" type="button">' +
+'<div class="row"><button class="btn btn-sm" data-barcode="' + m.id + '" type="button">' +
+esc(t('showBarcode')) + '</button><button class="btn btn-sm" data-editmember="' + m.id + '" type="button">' +
 esc(t('edit')) + '</button><button class="btn btn-sm btn-danger" data-delmember="' + m.id +
 '" type="button">' + esc(t('delete')) + '</button></div></div>';
 }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
@@ -427,8 +468,11 @@ openModal(m.id? t('edit'): t('addMember'),
 field(t('phone'), 'phone', m.phone, 'type="tel"') +
 field(t('email'), 'email', m.email, 'type="email"') +
 field(t('group'), 'group', m.group) +
+field(t('family'), 'family', m.family || '') +
 field(t('tags'), 'tags', (m.tags || []).join(';')) +
 field(t('emergency'), 'emergency', m.emergency) + '</div>' +
+field(t('pickupPersons'), 'pickupPersons', m.pickupPersons || '') +
+field(t('pickupCode'), 'pickupCode', m.pickupCode || '') +
 checkField(t('consent'), 'consent', m.consent) +
 checkField(t('isChild'), 'isChild', m.isChild) +
 areaField(t('childNote'), 'childNote', m.childNote) +
@@ -436,6 +480,7 @@ areaField(t('note'), 'note', m.note),
 function (d) {
 if (!d.name) { toast(t('required')); return false;}
 var data = { name: d.name, phone: d.phone, email: d.email, group: d.group,
+family: d.family, pickupPersons: d.pickupPersons, pickupCode: d.pickupCode,
 tags: d.tags.split(/[;；]/).map(function (s) { return s.trim();}).filter(Boolean),
 consent: d.consent, emergency: d.emergency, childNote: d.childNote,
 isChild: d.isChild, note: d.note};
@@ -529,13 +574,52 @@ esc(s.role) + '</span> ' + (missing > 0
 : '<span class="badge badge-ok">✓</span>') +
 '<div class="item-meta">' + esc(s.date) + ' ' + esc(s.time) + '–' + esc(s.endTime) +
 ' · ' + esc(names.join('、') || '—') + '</div></div>' +
-'<div class="row"><button class="btn btn-sm" data-editshift="' + s.id + '" type="button">' +
+'<div class="row"><button class="btn btn-sm" data-swapshift="' + s.id + '" type="button">' +
+esc(t('swapRequest')) + '</button><button class="btn btn-sm" data-editshift="' + s.id + '" type="button">' +
 esc(t('edit')) + '</button><button class="btn btn-sm" data-remindshift="' + s.id +
 '" type="button">' + esc(t('reminderText')) + '</button>' +
 '<button class="btn btn-sm btn-danger" data-delshift="' + s.id + '" type="button">' +
 esc(t('delete')) + '</button></div></div>';
 }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+var swaps = (state.swapRequests || []).slice().reverse();
+if (swaps.length) {
+html += '<h2>' + esc(t('swapTitle')) + '</h2><div class="card">' + swaps.map(function (w) {
+var sh = state.shifts.find(function (x) { return x.id === w.shiftId;});
+var from = memberById(w.fromId), to = memberById(w.toId);
+var statusKey = w.status === 'accepted'? 'swapAccepted': w.status === 'rejected'? 'swapRejected':
+w.status === 'cancelled'? 'swapCancelled': 'swapPending';
+return '<div class="list-item"><div><span class="item-title">' +
+esc(sh? sh.title + ' · ' + sh.role + ' · ' + sh.date + ' ' + sh.time: '—') + '</span> ' +
+'<span class="badge' + (w.status === 'pending'? ' badge-warn': w.status === 'accepted'? ' badge-ok': '') + '">' +
+esc(t(statusKey)) + '</span><div class="item-meta">' +
+esc((from? from.name: w.fromId) + ' → ' + (to? to.name: w.toId)) +
+(w.note? ' · ' + esc(w.note): '') + '</div></div>' +
+(w.status === 'pending'
+? '<div class="row"><button class="btn btn-sm btn-primary" data-swapaccept="' + w.id + '" type="button">' + esc(t('swapAccept')) + '</button>' +
+'<button class="btn btn-sm btn-danger" data-swapreject="' + w.id + '" type="button">' + esc(t('swapReject')) + '</button>' +
+'<button class="btn btn-sm" data-swapcancel="' + w.id + '" type="button">' + esc(t('swapCancel')) + '</button>' +
+'<button class="btn btn-sm" data-swapremind="' + w.id + '" type="button">' + esc(t('copySwapReminder')) + '</button></div>'
+: '') + '</div>';
+}).join('') + '</div>';
+}
 return html;
+}
+function openSwapForm(shift) {
+var fromOpts = (shift.assignees || []).map(function (id) {
+var m = memberById(id); return { value: id, label: m? m.name: id};
+});
+var toOpts = state.members.filter(function (m) {
+return (shift.assignees || []).indexOf(m.id) < 0;
+}).map(function (m) { return { value: m.id, label: m.name + (m.group? '（' + m.group + '）': '')};});
+openModal(t('swapRequest') + ' · ' + shift.title + ' ' + shift.date,
+selectField(t('swapFrom'), 'fromId', fromOpts, fromOpts[0] && fromOpts[0].value) +
+selectField(t('swapTo'), 'toId', toOpts, toOpts[0] && toOpts[0].value) +
+areaField(t('swapNote'), 'note', ''),
+function (d) {
+var res = C.requestSwap(state, shift.id, d.fromId, d.toId, d.note);
+if (!res.ok) { toast(t('error') + '：' + res.error); return false;}
+save(); render(); toast(t('saved'));
+});
 }
 function openShiftForm(s) {
 s = s || { title: '', role: '', date: C.todayStr(), time: '09:00', endTime: '11:00',
@@ -576,6 +660,28 @@ tplReminder: { title: '', body: '溫馨提醒：你已報名嘅活動將於明�
 tplThanks: { title: '', body: '多謝你嘅參與同支持！願主祝福你。'},
 tplUrgent: { title: '', body: '因應突發情況，活動安排有所更改，詳情如下：'}
 };
+var LIB_TEMPLATES = [
+{ id: 'worship', key: 'tplWorship'}, { id: 'event', key: 'tplEvent'},
+{ id: 'volunteer', key: 'tplVolunteer'}, { id: 'thanksGiving', key: 'tplThanksGiving'},
+{ id: 'weather', key: 'tplWeather'}];
+function openTemplatePicker(tplId) {
+var lib = (C.NOTICE_TEMPLATES[lang()] || C.NOTICE_TEMPLATES['zh-Hant'])[tplId];
+if (!lib) return;
+var evOpts = [{ value: '', label: '—'}].concat(sortedEvents()
+.filter(function (e) { return e.date >= C.todayStr();})
+.map(function (e) { return { value: e.id, label: e.date + ' ' + e.title};}));
+openModal(t('templateLibrary'),
+selectField(t('templateEvent'), 'eventId', evOpts, evOpts[1]? evOpts[1].value: ''),
+function (d) {
+var ev = d.eventId? eventById(d.eventId): null;
+var vars = { org: state.org.name || t('appName'),
+event: ev? ev.title: '', date: ev? ev.date: '',
+time: ev? ev.time: '', venue: ev? ev.venue: ''};
+openNoticeForm(null, { title: C.fillTemplate(lib.title, vars),
+body: C.fillTemplate(lib.body, vars)});
+return false;
+});
+}
 function viewNotices() {
 var list = state.announcements.slice().sort(function (a, b) {
 return a.createdAt < b.createdAt? 1: -1;
@@ -583,9 +689,12 @@ return a.createdAt < b.createdAt? 1: -1;
 var html = '<h1>' + esc(t('navNotices')) + '</h1>' +
 '<div class="row" style="margin-bottom:1.1rem">' +
 '<button class="btn btn-primary btn-big" id="addNoticeBtn" type="button">＋ ' + esc(t('addNotice')) + '</button>' +
-Object.keys(TEMPLATES).map(function (k) {
+'</div><div class="card"><h2 style="margin-top:0">' + esc(t('templateLibrary')) + '</h2>' +
+'<div class="row">' + LIB_TEMPLATES.map(function (tp) {
+return '<button class="btn" data-libtemplate="' + tp.id + '" type="button">' + esc(t(tp.key)) + '</button>';
+}).join('') + Object.keys(TEMPLATES).map(function (k) {
 return '<button class="btn" data-template="' + k + '" type="button">' + esc(t(k)) + '</button>';
-}).join('') + '</div>';
+}).join('') + '</div></div>';
 html += '<div class="card">' + (list.map(function (n) {
 return '<div class="list-item"><div style="flex:1;min-width:240px"><span class="item-title">' +
 esc(n.title) + '</span> <span class="badge' + (n.status === 'sent'? ' badge-ok': '') + '">' +
@@ -664,14 +773,15 @@ var REPORT_TABLE_KEYS = { byFund: 'byFund', byMethod: 'byMethod', byMonth: 'mont
 events: 'navEvents', byGroup: 'tblByGroup', byTag: 'tblByTag',
 memberDetail: 'tblMemberDetail', donationDetail: 'tblDonationDetail',
 perVolunteer: 'tblPerVolunteer', vacancies: 'tblVacancies', notices: 'tblNotices',
-byAudience: 'tblByAudience', attendedByEvent: 'chartAttendedByEvent', byRole: 'chartByRole'};
+byAudience: 'tblByAudience', attendedByEvent: 'chartAttendedByEvent', byRole: 'chartByRole',
+byFamily: 'tblByFamily', bySmallGroup: 'tblBySmallGroup', byFamilyAttendance: 'tblByFamilyAttendance'};
 var REPORT_COL_KEYS = { label: 'colLabel', amount: 'amount', count: 'count', title: 'colTitle',
 date: 'date', confirmed: 'confirmed', waitlist: 'waitlist', attended: 'attended',
 late: 'late', absent: 'absent', rate: 'colRate', code: 'memberCode', name: 'name',
 group: 'group', phone: 'phone', email: 'email', consent: 'consent', donor: 'donor',
 fund: 'fund', method: 'method', receiptNo: 'receiptNo', status: 'status', role: 'role',
 hours: 'volunteerHours', shifts: 'colShifts', needed: 'needed', assigned: 'colAssigned',
-missing: 'colMissing', audience: 'audience'};
+missing: 'colMissing', audience: 'audience', family: 'family'};
 function reportRange() {
 if (reportPreset === 'custom' && reportFrom && reportTo) {
 return C.dateRange('custom', C.todayStr(), reportFrom, reportTo);
@@ -967,6 +1077,108 @@ if (submit) submit.textContent = t('confirmSend');
 }
 
 /* ---------- settings ---------- */
+function backupStatusHtml() {
+var bk = C.backupStatus(state, C.todayStr());
+return '<div class="notice-box' + (bk.overdue? ' warn-box': '') + '" role="status">' +
+'<strong>' + esc(t('backupStatus')) + '</strong>：' + esc(t('lastBackup')) + ' ' +
+esc(bk.never? t('neverBackedUp'): bk.lastBackupAt.slice(0, 10) + '（' + bk.daysSince + ' ' + t('daysAgo') + '）') +
+' · ' + esc(bk.overdue? t('backupOverdue'): t('backupOk')) +
+'<div class="row" style="margin-top:.6rem"><label>' + esc(t('backupRemindDays')) +
+' <input id="backupRemindDays" type="number" min="1" max="365" value="' + bk.remindDays +
+'" style="max-width:100px"></label></div></div>';
+}
+function doBackup() {
+download('gathersteward-backup-' + C.todayStr() + '.json',
+JSON.stringify(C.exportData(state), null, 2), 'application/json');
+state.settings.lastBackupAt = new Date().toISOString();
+save();
+}
+var ISSUE_KEYS = { 'orphan-registration-event': 'issueOrphanRegEvent',
+'orphan-registration-member': 'issueOrphanRegMember', 'possible-duplicate-member': 'issueDupMember',
+'duplicate-member-code': 'issueDupCode', 'missing-member-code': 'issueMissingCode',
+'child-no-pickup-info': 'issueChildNoPickup', 'capacity-exceeded': 'issueCapacity',
+'duplicate-receipt': 'issueDupReceipt', 'donation-bad-amount': 'issueBadAmount',
+'orphan-donation-member': 'issueOrphanDonation', 'orphan-shift-assignee': 'issueOrphanShift',
+'duplicate-shift-assignee': 'issueDupShift', 'duplicate-registration': 'issueDupReg',
+'orphan-swap-shift': 'issueOrphanSwap'};
+function showIntegrity() {
+var res = C.integrityCheck(state);
+var box = $('#integrityResult');
+if (!box) return;
+if (!res.issues.length) {
+box.innerHTML = '<div class="notice-box">✓ ' + esc(t('integrityOk')) + '</div>';
+return;
+}
+box.innerHTML = '<div class="notice-box warn-box"><strong>' + esc(t('integrityIssues')) +
+'：' + res.issues.length + '</strong><ul>' + res.issues.slice(0, 50).map(function (i) {
+return '<li>' + esc(t(ISSUE_KEYS[i.type] || 'issueOther')) +
+(i.detail? ' · ' + esc(i.detail): '') + '</li>';
+}).join('') + '</ul><button class="btn btn-primary" id="integrityRepairBtn" type="button">' +
+esc(t('integrityRepair')) + '</button></div>';
+$('#integrityRepairBtn').onclick = function () {
+snapshot();
+var actions = C.repairIntegrity(state);
+save(); render(); toast(t('integrityRepaired') + '（' + actions.length + '）', true);
+};
+}
+function barcodeSvg(code) {
+var b = C.code39Bars(code);
+if (!b.bars.length) return '';
+var h = 64, scale = 2;
+var rects = b.bars.map(function (bar) {
+return '<rect x="' + (bar.x * scale) + '" y="0" width="' + (bar.w * scale) +
+'" height="' + h + '" fill="#111"></rect>';
+}).join('');
+return '<div class="barcode-box"><svg width="' + (b.width * scale) + '" height="' + h +
+'" role="img" aria-label="' + esc(b.text) + '" style="background:#fff;max-width:100%">' +
+rects + '</svg><div class="barcode-text">' + esc(b.text) + '</div></div>';
+}
+function showMemberBarcode(m) {
+openModal(t('barcodeTitle') + ' · ' + m.name,
+barcodeSvg(m.code) + '<p class="item-meta">' + esc(t('barcodeNote')) + '</p>',
+function () { return true;});
+var submit = $('#modalForm button[type="submit"]');
+if (submit) submit.textContent = t('close');
+}
+var scanStream = null, scanTimer = null;
+function stopScan() {
+if (scanTimer) { clearInterval(scanTimer); scanTimer = null;}
+if (scanStream) { scanStream.getTracks().forEach(function (tr) { tr.stop();}); scanStream = null;}
+closeModal();
+}
+function startScan() {
+if (!('BarcodeDetector' in window) ||!navigator.mediaDevices ||
+!navigator.mediaDevices.getUserMedia) { toast(t('scanUnsupported')); return;}
+var detector;
+try { detector = new window.BarcodeDetector({ formats: ['qr_code', 'code_39', 'code_128']});}
+catch (e) { toast(t('scanUnsupported')); return;}
+openModal(t('scanCode'),
+'<p class="item-meta">' + esc(t('scanHint')) + '</p>' +
+'<video id="scanVideo" playsinline muted style="width:100%;border-radius:12px;background:#000"></video>',
+function () { stopScan();});
+var submit = $('#modalForm button[type="submit"]');
+if (submit) submit.textContent = t('scanStop');
+var cancelBtn = $('#modalCancel');
+if (cancelBtn) cancelBtn.onclick = stopScan;
+navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment'}, audio: false})
+.then(function (stream) {
+scanStream = stream;
+var video = $('#scanVideo');
+if (!video) { stopScan(); return;}
+video.srcObject = stream; video.play();
+scanTimer = setInterval(function () {
+detector.detect(video).then(function (codes) {
+if (!codes.length) return;
+var parsed = C.parseScannedCode(codes[0].rawValue);
+if (parsed.kind!== 'member') return;
+stopScan();
+var res = C.checkinByCode(state, checkinEventId, parsed.code);
+if (!res.ok) toast(t(res.error === 'not-registered'? 'notRegistered': 'codeNotFound'));
+else { save(); render(); toast(t('present') + '：' + res.registration.name);}
+}).catch(function () { /* frame not ready */});
+}, 350);
+}).catch(function () { toast(t('scanUnsupported')); closeModal();});
+}
 function viewSettings() {
 var s = state.settings;
 return '<h1>' + esc(t('settingsTitle')) + '</h1>' +
@@ -1000,7 +1212,10 @@ esc(t('lockNow')) + '</button>': '') + '</div></div>' +
 '<input type="file" id="importFile" accept=".json,application/json" hidden></label>' +
 '<button class="btn" id="demoBtn2" type="button">' + esc(t('loadDemo')) + '</button>' +
 '<button class="btn btn-danger" id="clearAllBtn" type="button">' + esc(t('clearAll')) + '</button>' +
-'</div><p class="item-meta">' + esc(t('privacyNote')) + '</p></div>';
+'</div>' + backupStatusHtml() +
+'<div class="row" style="margin-top:1rem"><button class="btn" id="integrityBtn" type="button">' +
+esc(t('integrityRun')) + '</button></div><div id="integrityResult"></div>' +
+'<p class="item-meta">' + esc(t('privacyNote')) + '</p></div>';
 }
 
 /* ---------- demo data ---------- */
@@ -1015,8 +1230,10 @@ if (state.members.some(function (m) { return m.name === n[0];})) return;
 state.seq.member = (state.seq.member || 0) + 1;
 state.members.push({ id: 'demo-mem-' + i, code: C.memberCode(state.seq.member),
 name: n[0], phone: '9' + (1000000 + i * 137), email: '', group: n[1], tags: [],
-consent: true, emergency: '', childNote: i === 5? '由媽媽接送': '',
-isChild: i === 5, note: '示範', createdAt: new Date().toISOString()});
+consent: true, emergency: i === 5? '媽媽 91230000': '', childNote: i === 5? '由媽媽接送': '',
+isChild: i === 5, note: '示範', family: i < 2? '陳李家庭': '',
+pickupPersons: i === 5? '媽媽（何太）': '', pickupCode: i === 5? '2468': '',
+createdAt: new Date().toISOString()});
 });
 var ev1 = { id: 'demo-ev-1', title: '主日崇拜', date: C.addDays(today, 2), time: '10:00',
 endTime: '11:30', venue: '禮堂', capacity: 0, desc: '示範活動', fields: '', recurrence: 'weekly'};
@@ -1029,6 +1246,8 @@ if (!eventById(e.id)) state.events.push(e);
 state.members.slice(0, 5).forEach(function (m) {
 C.register(state, ev2.id, { memberId: m.id, name: m.name, phone: m.phone});
 });
+var demoChild = state.members.find(function (m) { return m.isChild;});
+if (demoChild) C.register(state, ev1.id, { memberId: demoChild.id, name: demoChild.name, phone: demoChild.phone});
 if (!state.shifts.some(function (s) { return s.id === 'demo-shift-1';})) {
 state.shifts.push({ id: 'demo-shift-1', title: '主日崇拜', role: '招待',
 date: ev1.date, time: '09:15', endTime: '11:45', needed: 3,
@@ -1084,6 +1303,8 @@ on('[data-goto]', function (el) { view = el.dataset.goto; render();});
 on('[data-reg]', function (el) { openRegisterForm(eventById(el.dataset.reg));});
 on('[data-checkin]', function (el) { checkinEventId = el.dataset.checkin; view = 'checkin'; render();});
 var demoBtn = $('#demoBtn'); if (demoBtn) demoBtn.onclick = loadDemo;
+var bnb = $('#backupNowBtn');
+if (bnb) bnb.onclick = function () { doBackup(); render(); toast(t('saved'));};
 var demoBtn2 = $('#demoBtn2'); if (demoBtn2) demoBtn2.onclick = loadDemo;
 var fe = $('#firstEventBtn'); if (fe) fe.onclick = function () { openEventForm(null);};
 var qe = $('#quickEvent'); if (qe) qe.onclick = function () { openEventForm(null);};
@@ -1116,6 +1337,41 @@ if (codeBtn) codeBtn.onclick = function () {
 var res = C.checkinByCode(state, checkinEventId, $('#codeInput').value);
 if (!res.ok) toast(t(res.error === 'not-registered'? 'notRegistered': 'codeNotFound'));
 else { save(); render(); toast(t('present') + '：' + res.registration.name);}
+};
+var scb = $('#scanBtn'); if (scb) scb.onclick = startScan;
+on('[data-verifypickup]', function (el) {
+var regId = el.dataset.verifypickup;
+var item = C.pickupList(state, checkinEventId).find(function (x) { return x.regId === regId;});
+openModal(t('pickupVerify') + (item? ' · ' + item.name: ''),
+'<div class="notice-box">' + esc(t('pickupNote')) + '</div>' +
+field(t('pickupPersons'), 'authorized', item? (item.pickupPersons || item.childNote): '', 'readonly') +
+field(t('pickupBy') + ' *', 'byName', '', 'required') +
+(item && item.hasPickupCode? field(t('pickupEnterCode') + ' *', 'code', '', 'inputmode="numeric" required'): ''),
+function (d) {
+var res = C.verifyPickup(state, regId, d.byName, d.code || '');
+if (!res.ok) {
+toast(res.error === 'pickup-code-mismatch'? t('pickupMismatch'): t('required'));
+return false;
+}
+save(); render(); toast(t('pickupVerified'));
+});
+});
+on('[data-clearpickup]', function (el) {
+C.clearPickup(state, el.dataset.clearpickup); save(); render(); toast(t('saved'));
+});
+var ppb = $('#printPickupBtn');
+if (ppb) ppb.onclick = function () {
+var ev = eventById(checkinEventId);
+printHtml(t('pickupTitle') + ' · ' + ev.title,
+'<p>' + esc(t('pickupNote')) + '</p><table><tr><th>' + esc(t('name')) + '</th><th>' +
+esc(t('pickupPersons')) + '</th><th>' + esc(t('pickupBy')) + '</th><th>' +
+esc(t('status')) + '</th></tr>' +
+C.pickupList(state, ev.id).map(function (x) {
+return '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.pickupPersons || x.childNote) +
+'</td><td>' + esc(x.pickupBy) + '</td><td>' +
+esc(x.pickupStatus === 'verified'? t('pickupVerified'): t('pickupUnverified')) +
+'</td></tr>';
+}).join('') + '</table>');
 };
 on('[data-mark]', function (el) {
 var parts = el.dataset.mark.split(':');
@@ -1159,6 +1415,7 @@ again.focus(); again.setSelectionRange(pos, pos);
 var mg = $('#memberGroupSel');
 if (mg) mg.onchange = function () { memberGroup = mg.value; render();};
 var am = $('#addMemberBtn'); if (am) am.onclick = function () { openMemberForm(null);};
+on('[data-barcode]', function (el) { showMemberBarcode(memberById(el.dataset.barcode));});
 on('[data-editmember]', function (el) { openMemberForm(memberById(el.dataset.editmember));});
 on('[data-delmember]', function (el) {
 confirmAction(t('confirmDelete'), function () {
@@ -1263,8 +1520,31 @@ var m = memberById(id); return m? m.name: id;
 }));
 download('roster.csv', '\uFEFF' + C.toCSV(rows), 'text/csv;charset=utf-8');
 };
+on('[data-swapshift]', function (el) {
+openSwapForm(state.shifts.find(function (x) { return x.id === el.dataset.swapshift;}));
+});
+on('[data-swapaccept]', function (el) {
+var res = C.respondSwap(state, el.dataset.swapaccept, true);
+if (!res.ok) toast(res.error === 'conflict'? t('swapConflict'): t('error'));
+else { save(); render(); toast(t('swapDone'));}
+});
+on('[data-swapreject]', function (el) {
+C.respondSwap(state, el.dataset.swapreject, false); save(); render(); toast(t('swapRejected'));
+});
+on('[data-swapcancel]', function (el) {
+C.cancelSwap(state, el.dataset.swapcancel); save(); render(); toast(t('swapCancelled'));
+});
+on('[data-swapremind]', function (el) {
+var w = (state.swapRequests || []).find(function (x) { return x.id === el.dataset.swapremind;});
+var sh = state.shifts.find(function (x) { return x.id === w.shiftId;});
+var from = memberById(w.fromId), to = memberById(w.toId);
+copyText(t('swapRequest') + '：' + (sh? sh.title + ' · ' + sh.role + '\n' + sh.date + ' ' + sh.time: '') +
+'\n' + (from? from.name: '') + ' → ' + (to? to.name: '') +
+(w.note? '\n' + w.note: '') + '\n請回覆是否接受換班，多謝！');
+});
 /* notices */
 var an = $('#addNoticeBtn'); if (an) an.onclick = function () { openNoticeForm(null);};
+on('[data-libtemplate]', function (el) { openTemplatePicker(el.dataset.libtemplate);});
 on('[data-template]', function (el) { openNoticeForm(null, TEMPLATES[el.dataset.template]);});
 on('[data-copynotice]', function (el) {
 var n = state.announcements.find(function (x) { return x.id === el.dataset.copynotice;});
@@ -1403,10 +1683,13 @@ state.settings.pinHash = ''; unlocked = true; save(); render(); toast(t('saved')
 };
 var ln = $('#lockNowBtn'); if (ln) ln.onclick = function () { unlocked = false; showLock();};
 var bk = $('#backupBtn');
-if (bk) bk.onclick = function () {
-download('gathersteward-backup-' + C.todayStr() + '.json',
-JSON.stringify(C.exportData(state), null, 2), 'application/json');
+if (bk) bk.onclick = function () { doBackup(); render(); toast(t('saved'));};
+var brd = $('#backupRemindDays');
+if (brd) brd.onchange = function () {
+state.settings.backupRemindDays = Math.max(1, Math.min(365, parseInt(brd.value, 10) || 14));
+save(); render();
 };
+var ib = $('#integrityBtn'); if (ib) ib.onclick = showIntegrity;
 var imp = $('#importFile');
 if (imp) imp.onchange = function () {
 var file = imp.files[0]; if (!file) return;
@@ -1414,11 +1697,33 @@ file.text().then(function (text) {
 try {
 var v = C.validateImport(JSON.parse(text));
 if (!v.ok) { toast(t('error') + '：' + v.error); return;}
+var diff = C.importDiff(state, v.state);
+var rowsHtml = C.COLLECTIONS.map(function (k) {
+var c = diff.collections[k];
+return '<tr><td>' + esc(k) + '</td><td>' + c.current + '</td><td>' + c.incoming +
+'</td><td>+' + c.added.length + '</td><td>' + c.changed.length + '</td><td>' +
+c.removed.length + '</td></tr>';
+}).join('');
+openModal(t('importPreview'),
+'<table><thead><tr><th></th><th>' + esc(t('total')) + '</th><th>→</th><th>' +
+esc(t('importAdded')) + '</th><th>' + esc(t('importChanged')) + '</th><th>' +
+esc(t('importRemoved')) + '</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
+selectField(t('importStrategy'), 'strategy', [
+{ value: 'merge-keep-current', label: t('strategyMergeKeep')},
+{ value: 'merge-use-imported', label: t('strategyMergeImported')},
+{ value: 'replace', label: t('strategyReplace')},
+{ value: 'keep', label: t('strategyKeepCurrent')}], 'merge-keep-current'),
+function (d) {
+if (d.strategy === 'keep') { toast(t('saved')); return;}
 snapshot();
-var keepLang = lang(), keepMode = mode();
-state = v.state;
+var keepLang = lang(), keepMode = mode(), keepPin = state.settings.pinHash;
+var keepBackup = state.settings.lastBackupAt;
+state = C.mergeImport(state, v.state, d.strategy);
 state.settings.lang = keepLang; state.settings.mode = keepMode;
+state.settings.pinHash = keepPin;
+if (!state.settings.lastBackupAt) state.settings.lastBackupAt = keepBackup;
 unlocked = true; save(); render(); toast(t('saved'), true);
+});
 } catch (e) { toast(t('error'));}
 });
 };
@@ -1482,7 +1787,10 @@ var r1 = C.register(s, 'e1', { name: 'A'});
 var r2 = C.register(s, 'e1', { name: 'B'});
 var c = C.cancelRegistration(s, r1.registration.id);
 var rep = C.buildReport(s, 'summary', { from: C.todayStr(), to: C.todayStr()});
-return { ok: r1.ok && r2.waitlisted &&!!c.promoted && rep.summary.length > 0, version: C.VERSION};
+var bc = C.code39Bars('GS-0001');
+var integ = C.integrityCheck(s);
+return { ok: r1.ok && r2.waitlisted &&!!c.promoted && rep.summary.length > 0 &&
+bc.bars.length > 10 && integ.issues.length >= 0, version: C.VERSION};
 };
 }
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {

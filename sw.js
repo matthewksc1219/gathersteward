@@ -1,5 +1,5 @@
 /* GatherSteward service worker — cache-first app shell, works offline after first load */
-var CACHE = 'gathersteward-v1.1.1';
+var CACHE = 'gathersteward-v1.2.0';
 var ASSETS = [
   '.', 'index.html', 'css/styles.css', 'js/core.js', 'js/i18n.js', 'js/app.js',
   'manifest.webmanifest', 'assets/icon-192.png', 'assets/icon-512.png',

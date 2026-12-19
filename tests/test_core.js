@@ -124,7 +124,7 @@ ok(C.hashPin('1234').indexOf('1234') < 0, 'pin hash hides pin');
 
 
 /* ---- report centre v1.1.0 ---- */
-eq(C.VERSION, '1.1.1', 'version 1.1.1');
+eq(C.VERSION, '1.2.0', 'version 1.2.0');
 /* date range presets: 2026-12-19 is a Saturday */
 let rw = C.dateRange('week', '2026-12-19');
 eq(rw.from + '~' + rw.to, '2026-12-14~2026-12-20', 'week range Mon-Sun');
@@ -245,6 +245,163 @@ ok(!repCsv.includes('91234567'), 'report CSV no contact leak');
 let repDonCsv = C.reportToCSV(repDon, { title: '奉獻報表' });
 ok(!repDonCsv.includes('陳小明'), 'donation CSV default anonymous');
 ok(repDonCsv.includes('1500'), 'donation CSV contains total');
+
+/* ---- v1.2.0 reliability ---- */
+let bkState = C.emptyState();
+ok(!C.backupStatus(bkState, '2026-12-19').overdue, 'no data no backup nag');
+bkState.members.push({ id: 'm1', code: 'GS-0001', name: 'A' });
+let bk1 = C.backupStatus(bkState, '2026-12-19');
+ok(bk1.never && bk1.overdue, 'never backed up overdue with data');
+bkState.settings.lastBackupAt = '2026-12-10T10:00:00Z';
+eq(C.backupStatus(bkState, '2026-12-19').daysSince, 9, 'backup days since');
+ok(!C.backupStatus(bkState, '2026-12-19').overdue, 'recent backup not overdue');
+bkState.settings.backupRemindDays = 7;
+ok(C.backupStatus(bkState, '2026-12-19').overdue, 'custom remind days overdue');
+
+let cur = C.emptyState(), inc = C.emptyState();
+cur.members.push({ id: 'm1', code: 'GS-0001', name: '舊名' }, { id: 'm2', code: 'GS-0002', name: '保留' });
+inc.members.push({ id: 'm1', code: 'GS-0001', name: '新名' }, { id: 'm3', code: 'GS-0003', name: '新增' });
+let diff = C.importDiff(cur, inc);
+eq(diff.collections.members.added.length, 1, 'import diff added');
+eq(diff.collections.members.removed.length, 1, 'import diff removed');
+eq(diff.collections.members.changed.length, 1, 'import diff changed');
+ok(diff.hasConflict, 'import diff conflict flagged');
+let mergedKeep = C.mergeImport(cur, inc, 'merge-keep-current');
+eq(mergedKeep.members.length, 3, 'merge keep union count');
+eq(mergedKeep.members.find(m => m.id === 'm1').name, '舊名', 'merge keep current wins');
+let mergedImp = C.mergeImport(cur, inc, 'merge-use-imported');
+eq(mergedImp.members.find(m => m.id === 'm1').name, '新名', 'merge imported wins');
+eq(mergedImp.members.length, 3, 'merge imported keeps removed-local record');
+eq(C.mergeImport(cur, inc, 'replace').members.length, 2, 'replace uses import only');
+eq(cur.members.length, 2, 'merge does not mutate current');
+
+let bad = C.emptyState();
+bad.members.push({ id: 'm1', code: 'GS-0001', name: '陳小明', phone: '9123' },
+  { id: 'm2', code: 'GS-0001', name: '陳小明', phone: '9123' },
+  { id: 'kid', code: '', name: '小朋友', isChild: true });
+bad.events.push({ id: 'e1', title: 'E', date: '2026-12-20', capacity: 1 });
+bad.registrations.push({ id: 'r1', eventId: 'gone', memberId: 'm1', name: 'X', status: 'confirmed' },
+  { id: 'r2', eventId: 'e1', memberId: 'ghost', name: 'Y', status: 'confirmed' },
+  { id: 'r3', eventId: 'e1', memberId: 'm1', name: '陳小明', status: 'confirmed' });
+bad.donations.push({ id: 'd1', date: '2026-12-01', amount: 0, receiptNo: 'R1' },
+  { id: 'd2', date: '2026-12-01', amount: 100, receiptNo: 'R1', memberId: 'ghost' });
+bad.shifts.push({ id: 's1', title: 'S', role: '招待', date: '2026-12-20', time: '09:00',
+  endTime: '10:00', needed: 1, assignees: ['m1', 'm1', 'ghost'] });
+let integ = C.integrityCheck(bad);
+let types = integ.issues.map(i => i.type);
+['duplicate-member-code','possible-duplicate-member','missing-member-code','child-no-pickup-info',
+ 'orphan-registration-event','orphan-registration-member','capacity-exceeded',
+ 'donation-bad-amount','duplicate-receipt','orphan-donation-member',
+ 'orphan-shift-assignee','duplicate-shift-assignee'].forEach(function (tp) {
+  ok(types.indexOf(tp) >= 0, 'integrity detects ' + tp);
+});
+ok(!integ.ok && integ.errors >= 2, 'integrity errors counted');
+let membersBefore = bad.members.length;
+let actions = C.repairIntegrity(bad);
+ok(actions.length >= 2, 'safe repair actions taken');
+eq(bad.members.length, membersBefore, 'repair deletes nothing');
+eq(bad.shifts[0].assignees.length, 2, 'repair dedupes assignees');
+ok(bad.members.find(m => m.id === 'kid').code, 'repair assigns missing code');
+eq(C.integrityCheck(C.emptyState()).issues.length, 0, 'empty state integrity clean');
+
+/* ---- v1.2.0 pickup ---- */
+let pk = C.emptyState();
+pk.members.push({ id: 'kid', code: 'GS-0001', name: '小朋友', isChild: true,
+  pickupPersons: '媽媽', pickupCode: '2468', emergency: '9123' },
+  { id: 'adult', code: 'GS-0002', name: '大人' });
+pk.events.push({ id: 'e1', title: '主日學', date: '2026-12-20', capacity: 0 });
+let pkReg = C.register(pk, 'e1', { memberId: 'kid', name: '小朋友' }).registration;
+C.register(pk, 'e1', { memberId: 'adult', name: '大人' });
+C.checkin(pk, pkReg.id, 'present');
+let plist = C.pickupList(pk, 'e1');
+eq(plist.length, 1, 'pickup list children only');
+eq(plist[0].pickupPersons, '媽媽', 'pickup authorised person shown');
+ok(plist[0].hasPickupCode && !plist[0].warning, 'pickup code flag, no warning');
+eq(C.verifyPickup(pk, pkReg.id, '媽媽', '0000').error, 'pickup-code-mismatch', 'pickup wrong code blocked');
+ok(!pkReg.pickupStatus, 'failed pickup not recorded');
+ok(C.verifyPickup(pk, pkReg.id, '媽媽', '2468').ok, 'pickup verified with code');
+eq(C.pickupList(pk, 'e1')[0].pickupStatus, 'verified', 'pickup status recorded');
+ok(C.clearPickup(pk, pkReg.id).ok && !pkReg.pickupStatus, 'pickup clear');
+
+/* ---- v1.2.0 barcode ---- */
+let bc = C.code39Bars('GS-0001');
+eq(bc.text, 'GS-0001', 'code39 text');
+ok(bc.bars.length > 20 && bc.width > 50, 'code39 bars generated');
+ok(bc.bars.every(b => b.w === 1 || b.w === 3), 'code39 bar widths 1 or 3');
+eq(C.code39Bars('').bars.length, 0, 'code39 empty');
+eq(C.parseScannedCode('GS-0042').code, 'GS-0042', 'parse scanned member code');
+eq(C.parseScannedCode('  gs-0042 ').kind, 'member', 'parse scanned lowercase');
+eq(C.parseScannedCode('').kind, 'empty', 'parse scanned empty');
+
+/* ---- v1.2.0 swaps ---- */
+let sw = C.emptyState();
+sw.members.push({ id: 'a', code: 'GS-0001', name: '甲' }, { id: 'b', code: 'GS-0002', name: '乙' },
+  { id: 'c', code: 'GS-0003', name: '丙' });
+sw.shifts.push({ id: 's1', title: '崇拜', role: '招待', date: '2026-12-20', time: '09:00',
+  endTime: '11:00', needed: 1, assignees: ['a'] },
+  { id: 's2', title: '崇拜', role: '音響', date: '2026-12-20', time: '10:00',
+  endTime: '12:00', needed: 1, assignees: ['b'] });
+eq(C.requestSwap(sw, 's1', 'b', 'c').error, 'from-not-assigned', 'swap from must be assigned');
+let swap1 = C.requestSwap(sw, 's1', 'a', 'b');
+ok(swap1.ok, 'swap request created');
+eq(C.requestSwap(sw, 's1', 'a', 'c').error, 'swap-already-pending', 'swap duplicate pending blocked');
+let swapConflict = C.respondSwap(sw, swap1.request.id, true);
+ok(!swapConflict.ok && swapConflict.error === 'conflict', 'swap conflict rechecked on accept');
+eq(sw.shifts[0].assignees[0], 'a', 'conflicted swap leaves roster unchanged');
+ok(C.respondSwap(sw, swap1.request.id, false).ok, 'swap reject');
+eq(swap1.request.status, 'rejected', 'swap rejected status');
+let swap2 = C.requestSwap(sw, 's1', 'a', 'c');
+ok(C.respondSwap(sw, swap2.request.id, true).ok, 'swap accept');
+eq(sw.shifts[0].assignees[0], 'c', 'swap roster updated');
+eq(C.respondSwap(sw, swap2.request.id, true).error, 'already-decided', 'swap decided once');
+let swap3 = C.requestSwap(sw, 's1', 'c', 'a');
+ok(C.cancelSwap(sw, swap3.request.id).ok, 'swap cancel');
+
+/* ---- v1.2.0 family / small group + report tables ---- */
+let fg = C.emptyState();
+fg.members.push({ id: 'm1', code: 'GS-0001', name: '甲', group: '青年團契', family: '陳家', createdAt: '2026-12-01T00:00:00Z' },
+  { id: 'm2', code: 'GS-0002', name: '乙', group: '青年團契', family: '陳家', createdAt: '2026-12-01T00:00:00Z' },
+  { id: 'm3', code: 'GS-0003', name: '丙', group: '婦女團契', family: '李家', createdAt: '2026-12-01T00:00:00Z' });
+fg.events.push({ id: 'e1', title: '崇拜', date: '2026-12-06', capacity: 0 });
+['m1','m2','m3'].forEach(function (id) {
+  let m = fg.members.find(x => x.id === id);
+  C.register(fg, 'e1', { memberId: id, name: m.name });
+});
+C.checkin(fg, fg.registrations[0].id, 'present');
+C.checkin(fg, fg.registrations[2].id, 'late');
+let ga = C.groupAttendance(fg, dec);
+eq(ga.byGroup.find(r => r.label === '青年團契').attended, 1, 'small group attended');
+eq(ga.byGroup.find(r => r.label === '青年團契').rate, 50, 'small group rate');
+eq(ga.byFamily.find(r => r.label === '陳家').confirmed, 2, 'family confirmed');
+let repFgMem = C.buildReport(fg, 'members', dec);
+eq(repFgMem.tables.find(tb => tb.id === 'byFamily').rows.find(r => r.label === '陳家').count, 2,
+  'members report by family');
+let repFgEv = C.buildReport(fg, 'events', dec);
+ok(repFgEv.tables.some(tb => tb.id === 'bySmallGroup'), 'events report small group table');
+ok(repFgEv.tables.some(tb => tb.id === 'byFamilyAttendance'), 'events report family table');
+
+/* ---- v1.2.0 templates ---- */
+['zh-Hant','zh-Hans','en'].forEach(function (lang) {
+  ['worship','event','volunteer','thanksGiving','weather'].forEach(function (k) {
+    let tpl = C.NOTICE_TEMPLATES[lang][k];
+    ok(tpl && tpl.title && tpl.body, 'template ' + lang + '.' + k);
+  });
+});
+eq(C.fillTemplate('{event} {date} {venue}', { event: '崇拜', date: '2026-12-20', venue: '禮堂' }),
+  '崇拜 2026-12-20 禮堂', 'template variables filled');
+eq(C.fillTemplate('{event} {missing}', { event: 'X' }), 'X {missing}', 'template missing var kept');
+
+/* v1.2.0 import/export roundtrip keeps swaps, strips secrets */
+let rt = C.emptyState();
+rt.swapRequests.push({ id: 'w1', shiftId: 's1', fromId: 'a', toId: 'b', status: 'pending' });
+rt.settings.lastBackupAt = '2026-12-19T00:00:00Z';
+let rtBack = C.validateImport(C.exportData(rt));
+ok(rtBack.ok && rtBack.state.swapRequests.length === 1, 'swap requests survive export/import');
+eq(rtBack.state.settings.lastBackupAt, '2026-12-19T00:00:00Z', 'last backup survives import');
+let csvFam = C.membersFromCSV('name,phone,group,family,pickup\n小朋友,9123,兒童主日學,陳家,媽媽', 0);
+eq(csvFam.members[0].family, '陳家', 'csv import family');
+eq(csvFam.members[0].pickupPersons, '媽媽', 'csv import pickup person');
+
 
 /* i18n completeness */
 let langs = I.langs;

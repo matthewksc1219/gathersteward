@@ -1,6 +1,6 @@
 # GatherSteward 聚好管家
 
-**Church / Organisation Event Management Platform v1.1.1** — registration, check-in, giving records, volunteer rosters and notices in one place.
+**Church / Organisation Event Management Platform v1.2.0** — registration, check-in, giving records, volunteer rosters and notices in one place.
 
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [English](README.en.md)
 
@@ -15,6 +15,7 @@ GatherSteward is an event management tool built for churches, fellowships and co
 - 💛 **Giving records** — record giving amounts and categories (**records only; no payment handling**)
 - 🙋 **Volunteer rosters** — roles, shifts and assignments at a glance
 - 📣 **Notices** — draft announcements and copy them to WhatsApp in one tap, matching local habits
+- 🛡️ **Reliability (v1.2.0)** — backup-overdue reminders, import preview with conflict choices (never silently overwritten), data-integrity check with safe repair; child pickup checklist, barcode check-in, volunteer shift swaps, family / small-group summaries
 - 📊 **Report centre** — six report types (overall monthly/annual summary, event attendance, members, giving, volunteers, notices); pick a date range for an instant preview, CSV export, print/Save PDF, and a one-tap text summary for board/staff meetings (generated locally, anonymous aggregates by default)
 
 ## Core principles
@@ -82,7 +83,7 @@ See the [User Guide](docs/USER-GUIDE.md) for details.
 - Works on phone, tablet and desktop browsers
 - Accessibility: three font sizes, high contrast, reduced motion, keyboard support, screen-reader labels
 
-## Honest limitations (v1.1.1)
+## Honest limitations (v1.2.0)
 
 The following are **not** included — please do not assume they are:
 

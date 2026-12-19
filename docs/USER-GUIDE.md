@@ -53,6 +53,17 @@
 
 私隱：報表全部喺本機生成，唔上傳。奉獻明細連姓名、會員聯絡資料要自己勾選先會列出，匯出／列印／複製前會再提示確認；含金額嘅報表喺進階模式先睇到，開咗 PIN 敏感頁保護時要解鎖先入到。
 
+## v1.2.0 新功能
+
+- **備份提醒**：今日頁同設定頁會顯示上次備份幾多日前，逾期（預設 14 日，可改）會提示；匯出備份後自動記錄。
+- **匯入唔怕覆蓋**：匯入備份前會預覽新增／缺少／唔同嘅紀錄數，你揀取代、合併（衝突保留現有或用匯入版）或唔匯入，唔會靜默覆蓋。
+- **資料完整性檢查**：設定頁撳「檢查資料」，會列出孤兒報名、重複會員、兒童欠接送資料等問題；「一鍵安全修復」只做唔刪紀錄嘅修復（去重排班、補會員編號）。
+- **兒童接送核對**：會員資料填授權接送人同接送碼（可選）；點名頁有接送清單，核對後記錄接送人，未核對會警告，可列印。清單只輔助記錄，唔代替機構人手核對程序。
+- **條碼點名**：會員名冊撳「顯示條碼」出 Code 39 條碼（唔係 QR 碼）；點名頁撳「相機掃描點名」（瀏覽器支援 BarcodeDetector 先用到，影像唔上傳），唔支援就手動輸入編號。
+- **義工換班**：排班撳「申請換班」揀接替義工，對方接受前會再檢查時間衝突；換班紀錄同提醒訊息複製齊全。
+- **家庭／小組**：會員可填家庭單位；報表會員頁有按家庭彙總，活動報表有小組同家庭出席彙總。
+- **通告範本庫**：崇拜／活動／義工／奉獻感謝／惡劣天氣範本，揀活動自動代入名稱、日期、時間、地點。
+
 ## 備份同還原（好重要）
 
 資料只存喺你部裝置，**唔備份就冇得救**：
@@ -140,6 +151,17 @@
 
 私隐：报表全部在本机生成，不上传。奉献明细连姓名、会员联络资料要自己勾选才会列出，导出／打印／复制前会再提示确认；含金额的报表在进阶模式才看到，开了 PIN 敏感页保护时要解锁才进入。
 
+## v1.2.0 新功能
+
+- **备份提醒**：今日页和设置页显示上次备份多少日前，逾期（预设 14 日，可改）会提示；导出备份后自动记录。
+- **导入不怕覆盖**：导入前预览新增／缺少／不同的纪录数，可选取代、合并（冲突保留现有或用导入版）或不导入，不会静默覆盖。
+- **资料完整性检查**：设置页按「检查资料」列出孤儿报名、重复会员、儿童欠接送资料等问题；「一键安全修复」只做不删纪录的修复。
+- **儿童接送核对**：会员资料填授权接送人和接送码（可选）；点名页有接送清单，未核对会警告，可打印。清单只辅助记录，不代替机构人手核对程序。
+- **条码点名**：会员名册按「显示条码」出 Code 39 条码（不是 QR 码）；点名页相机扫描（浏览器支持 BarcodeDetector 时，影像不上传），不支持就手动输入编号。
+- **义工换班**：排班按「申请换班」选接替义工，接受前再检查时间冲突；换班纪录和提醒讯息复制齐全。
+- **家庭／小组**：会员可填家庭单位；报表有按家庭汇总、小组合家庭出席汇总。
+- **通告范本库**：崇拜／活动／义工／奉献感谢／恶劣天气范本，选活动自动代入名称、日期、时间、地点。
+
 ## 备份和还原（很重要）
 
 资料只存在你的装置，**不备份就没得救**：
@@ -226,6 +248,17 @@ Tap "Reports" to open the report centre — no more manual spreadsheet maths:
 5. **Three outputs**: export CSV (opens in Excel), print / Save PDF (clean layout with header and date range), or copy a text summary in one tap (paste into board/staff meetings or WhatsApp — nothing is sent automatically).
 
 Privacy: reports are generated entirely on this device and never uploaded. Giving detail with names and member contact details appear only if you tick the opt-in boxes, and you are asked to confirm before exporting / printing / copying. Reports containing amounts are in Advanced mode only, and require unlocking when PIN protection for sensitive pages is on.
+
+## What's new in v1.2.0
+
+- **Backup reminders**: Today and Settings show how many days since your last backup and warn when overdue (14 days by default, adjustable). Exporting a backup records the date.
+- **Safe import**: before importing you preview added / missing / changed records and choose replace, merge (keep current or use imported on conflicts), or cancel — nothing is silently overwritten.
+- **Data integrity check**: in Settings, "Check data" lists orphan registrations, duplicate members, children missing pickup details and more; "One-click safe repair" only applies fixes that delete nothing.
+- **Child pickup checklist**: record authorised pickup person(s) and an optional pickup code on the member; the Check-in page lists children, warns when unverified, records who picked up, and prints. It only aids record-keeping and never replaces your staff verification procedure.
+- **Barcode check-in**: "Show barcode" on a member displays a Code 39 barcode (not a QR code). Scan with the camera where BarcodeDetector is supported (images never uploaded), otherwise type the code.
+- **Volunteer swaps**: request a swap from a shift, conflicts are rechecked before acceptance, with history and a copyable reminder message.
+- **Family / small groups**: members can have a family unit; reports add by-family counts and small-group / family attendance summaries.
+- **Notice template library**: worship, event, volunteer, giving thank-you and severe-weather templates with event name, date, time and venue filled in automatically.
 
 ## Backup and restore (important)
 
