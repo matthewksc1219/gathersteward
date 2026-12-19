@@ -325,3 +325,29 @@ Data lives only on your device — **no backup means no recovery**:
 - **Why no online giving?** This app records giving but never handles payments, reducing compliance risk. Use your organisation's existing payment channels, then record it here.
 - **Why no automatic push notices?** v1.0.0 has no push; copy notices to WhatsApp, matching local habits in Hong Kong.
 - **How should children's events be handled?** Record only necessary data, never publish children's full names or contacts in notices, and verify pick-up in person — do not rely on check-in alone.
+
+## v1.4.0 新功能（場地／點名亭／教學／財務／關懷／私隱／新版提示）
+
+- **場地預訂**：導航「場地預訂」新增房間同預訂，週／月檢視睇晒；活動會自動佔用場地，撞時間會警告。設定可開「預訂需要審批」，待審批會 pop-up 提示有權限同工。
+- **自助點名亭**：點名頁撳「開啟點名亭」鎖定活動，iPad 放門口畀會友掃 QR／輸入編號；兒童接送未核對會列出嚟核對；退出要 PIN，閒置自動回歡迎畫面。
+- **教學中心**：首次精靈逐歩設定機構類型、用戶、備份、示範資料；角色任務卡可朗讀；FAQ 可搜尋；一頁上手卡可列印貼牆。
+- **財務加強**：報表頁底部有預算 vs 實際、月結清單、欠費跟進（複製訊息貼 WhatsApp）、年報包 zip 一鍵下載（唔含關懷紀錄）。
+- **關懷跟進**：進階模式「關懷跟進」只限授權角色（預設牧者／管理員）；連續缺席名單、探訪紀錄、生日提醒。紀錄敏感，匯出會警告。
+- **私隱保留**：設定底部設定保留年期，先預覽到期數量，確認先封存／匿名化；會員資料可逐位匯出 JSON；刪除有審計紀錄。
+- **新版本提示**：有新版會溫和 pop-up，可立即更新、稍後或跳過此版；設定可關自動檢查或手動檢查。只讀公開版本檔，唔追蹤。
+
+## v1.4.0 新功能（场地／点名亭／教学／财务／关怀／私隐／新版提示）
+
+- 场地预订周／月日历、冲突检查、审批可选；自助点名亭锁定活动、扫码点名、儿童接送核对、退出要 PIN。
+- 教学中心首次精灵、角色任务卡朗读、FAQ 搜寻、一页上手卡列印。
+- 财务预算 vs 实际、月结清单、年报包 zip、欠费跟进讯息复制。
+- 关怀跟进只限授权角色；私隐保留年期先预览后封存／匿名化；会员资料逐位汇出。
+- 新版本温和提示，可立即更新、稍后或跳过，不强制不追踪。
+
+## What's new in v1.4.0 (rooms / kiosk / learn / finance / care / privacy / updates)
+
+- Room booking week/month calendar with conflict checks and optional approval; self check-in kiosk locked to one event with QR/code entry, child pickup verification and PIN exit.
+- Learning centre: first-run wizard, role task cards with read-aloud, searchable FAQ, printable quick card.
+- Finance plus: budget vs actual, month-close checklist, annual pack zip, arrears follow-up message copy.
+- Care follow-up for authorised roles only; retention preview then archive/anonymise; per-member data export.
+- Gentle update notices: update now, later, or skip this version. Never forced, no tracking.

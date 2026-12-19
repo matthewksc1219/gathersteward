@@ -1,6 +1,6 @@
 # GatherSteward 聚好管家
 
-**Church / Tutoring Centre / Activity Centre / Community Organisation Manager v1.3.0** — registration, check-in, giving & tuition-fee records, volunteer/tutor rosters, notices, asset QR lending & stocktake, expense-claim approvals and multi-user permissions in one place.
+**Church / Tutoring Centre / Activity Centre / Community Organisation Manager v1.4.0** — registration, check-in, giving & tuition-fee records, volunteer/tutor rosters, notices, asset QR lending & stocktake, expense-claim approvals and multi-user permissions in one place.
 
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [English](README.en.md)
 

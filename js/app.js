@@ -149,6 +149,16 @@ if (onSubmit(data, form)!== false) closeModal();
 });
 var first = $('input,select,textarea', form);
 if (first) first.focus();
+form.addEventListener('keydown', function (e) {
+if (e.key === 'Escape') { closeModal(); return; }
+if (e.key !== 'Tab') return;
+var focusables = $all('input,select,textarea,button,a[href]', form)
+.filter(function (el) { return !el.disabled && el.offsetParent !== null; });
+if (!focusables.length) return;
+var firstEl = focusables[0], lastEl = focusables[focusables.length - 1];
+if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
+});
 return form;
 }
 function closeModal() { $('#modalRoot').innerHTML = '';}
@@ -189,6 +199,9 @@ var NAV = [
 { id: 'donations', key: 'navDonations', adv: true},
 { id: 'reports', key: 'navReports', adv: true},
 { id: 'ai', key: 'navAI', adv: true},
+{ id: 'rooms', key: 'navRooms', adv: false},
+{ id: 'care', key: 'navCare', adv: true},
+{ id: 'learn', key: 'navLearn', adv: false},
 { id: 'settings', key: 'navSettings', adv: false}
 ];
 function renderChrome() {
@@ -207,11 +220,12 @@ $('#footerNote').textContent = t('privacyNote') + ' ' + t('offlineNote') +
 ' GatherSteward v' + C.VERSION;
 var NAV_MODULE = { events: 'events', checkin: 'checkin', members: 'members',
 donations: 'donations', claims: 'claims', assets: 'assets', notices: 'notices',
-reports: 'reports', settings: 'settings', volunteers: 'events', ai: 'settings' };
+reports: 'reports', settings: 'settings', volunteers: 'events', ai: 'settings',
+rooms: 'rooms', care: 'care', learn: null };
 var nav = NAV.filter(function (n) {
 return (isAdv() ||!n.adv) && (!NAV_MODULE[n.id] || can(NAV_MODULE[n.id], 'view'));
 });
-if (!nav.some(function (n) { return n.id === view;})) view = 'today';
+if (view !== 'kiosk' && !nav.some(function (n) { return n.id === view;})) view = 'today';
 $('#mainNav').innerHTML = nav.map(function (n) {
 return '<button type="button" class="nav-btn" data-view="' + n.id + '"' +
 (view === n.id? ' aria-current="page"': '') + '>' + esc(t(n.key)) + '</button>';
@@ -437,7 +451,8 @@ esc(e.date + ' ' + e.title) + '</option>';
 '" style="flex:1;min-width:200px" aria-label="' + esc(t('codeCheckin')) + '">' +
 '<button class="btn btn-primary btn-big" id="codeBtn" type="button">' + esc(t('present')) + '</button>' +
 '<button class="btn btn-accent btn-big" id="scanBtn" type="button">📷 ' + esc(t('scanCode')) + '</button>' +
-'<button class="btn" id="printSheetBtn" type="button">' + esc(t('printSheet')) + '</button></div>' +
+'<button class="btn" id="printSheetBtn" type="button">' + esc(t('printSheet')) + '</button>' +
+'<button class="btn btn-accent" id="kioskStartBtn" type="button">🖥 ' + esc(t('kioskStart')) + '</button></div>' +
 "<p class=\"item-meta\">" + esc(t('qrNote')) + ' ' + esc(t('scanLimitNote')) + '</p></div>';
 var ev = eventById(checkinEventId);
 if (!ev) return html + '<div class="card"><p>' + esc(t('noData')) + '</p></div>';
@@ -516,7 +531,7 @@ return '<option' + (g === memberGroup? ' selected': '') + '>' + esc(g) + '</opti
 '<label class="btn" style="display:inline-flex;align-items:center">' + esc(t('importCSV')) +
 '<input type="file" id="importMembersFile" accept=".csv,text/csv" hidden></label></div>' +
 '<p class="item-meta">' + esc(t('importHint')) + '</p></div>';
-html += '<div class="card">' + (list.map(function (m) {
+html += '<div class="card">' + (list.length > 200 ? '<p class="item-meta">' + esc(t('showingFirst')) + ' 200/' + list.length + ' — ' + esc(t('searchRefine')) + '</p>' : '') + (list.slice(0, 200).map(function (m) {
 return '<div class="list-item"><div><span class="item-title">' + esc(m.name) + '</span> ' +
 '<span class="badge">' + esc(m.code) + '</span>' +
 (m.group? ' <span class="badge">' + esc(m.group) + '</span>': '') +
@@ -543,6 +558,7 @@ field(t('family'), 'family', m.family || '') +
 field(t('tags'), 'tags', (m.tags || []).join(';')) +
 field(t('emergency'), 'emergency', m.emergency) + '</div>' +
 field(t('monthlyFee'), 'monthlyFee', m.monthlyFee || '', 'type="number" min="0" step="0.01"') +
+field(t('birthday'), 'birthday', m.birthday || '', 'placeholder="MM-DD"') +
 field(t('pickupPersons'), 'pickupPersons', m.pickupPersons || '') +
 field(t('pickupCode'), 'pickupCode', m.pickupCode || '') +
 checkField(t('consent'), 'consent', m.consent) +
@@ -552,7 +568,7 @@ areaField(t('note'), 'note', m.note),
 function (d) {
 if (!d.name) { toast(t('required')); return false;}
 var data = { name: d.name, phone: d.phone, email: d.email, group: d.group,
-family: d.family, monthlyFee: C.round2(C.num(d.monthlyFee)),
+family: d.family, monthlyFee: C.round2(C.num(d.monthlyFee)), birthday: d.birthday,
 pickupPersons: d.pickupPersons, pickupCode: d.pickupCode,
 tags: d.tags.split(/[;；]/).map(function (s) { return s.trim();}).filter(Boolean),
 consent: d.consent, emergency: d.emergency, childNote: d.childNote,
@@ -1046,7 +1062,7 @@ return String(v);
 });
 });
 rep.tables.forEach(function (tb) { html += reportTableHtml(tb);});
-html += '</section>';
+html += '</section>' + financeHtml();
 return html;
 }
 
@@ -2075,7 +2091,7 @@ function openPermMatrix(x) {
   var modLabels = { events: 'navEvents', checkin: 'navCheckin', members: 'navMembers',
     donations: 'navDonations', claims: 'modClaims', assets: 'modAssets',
     notices: 'navNotices', reports: 'navReports', settings: 'navSettings',
-    backup: 'modBackup' };
+    backup: 'modBackup', rooms: 'modRooms', care: 'modCare' };
   var body = '<div class="table-wrap"><table><thead><tr><th></th>' +
     C.PERM_ACTIONS.map(function (a) {
       return '<th>' + esc(t('perm' + a.charAt(0).toUpperCase() + a.slice(1))) + '</th>';
@@ -2379,7 +2395,8 @@ var POPUP_TITLES = { 'backup-overdue': 'popupBackupOverdue',
   'waitlist': 'popupWaitlist', 'pickup-unverified': 'popupPickup',
   'cloud-backup-failed': 'popupCloudFailed', 'integrity': 'popupIntegrity',
   'guide-install': 'guideInstall', 'guide-users': 'guideUsers',
-  'guide-cloud': 'guideCloud' };
+  'guide-cloud': 'guideCloud', 'room-pending': 'popupRoomPending',
+  'birthdays': 'popupBirthdays', 'absence-followup': 'popupAbsence' };
 function popupTitle(item) {
   return t(POPUP_TITLES[item.kind] || 'bellTitle') +
     (item.count ? '（' + item.count + '）' : '') +
@@ -2539,6 +2556,645 @@ function openMoreMenu() {
 }
 window.addEventListener('online', function () { toast(t('onlineNow')); checkPopups(); });
 window.addEventListener('offline', function () { toast(t('offlineNow')); });
+
+/* ================= v1.4.0 rooms / kiosk / learn / finance / care / privacy / update ================= */
+var roomViewMode = 'week', roomAnchor = '';
+var faqQuery = '';
+var kioskEventId = '', kioskMsg = '', kioskTimer = null;
+var VERSION_URL = 'https://raw.githubusercontent.com/matthewksc1219/gathersteward/main/version.json';
+
+function mondayOf(dateStr) {
+  var p = dateStr.split('-');
+  var d = new Date(+p[0], +p[1] - 1, +p[2]);
+  var dow = (d.getDay() + 6) % 7;
+  return C.addDays(dateStr, -dow);
+}
+function viewRooms() {
+  if (!roomAnchor) roomAnchor = C.todayStr();
+  var from, to;
+  if (roomViewMode === 'month') {
+    from = roomAnchor.slice(0, 7) + '-01';
+    var p = roomAnchor.split('-');
+    to = C.todayStr(new Date(+p[0], +p[1], 0));
+  } else { from = mondayOf(roomAnchor); to = C.addDays(from, 6); }
+  var entries = C.roomCalendarEntries(state, from, to);
+  var html = '<h1>' + esc(t('roomsTitle')) + '</h1><p class="lead">' +
+    esc(t('roomsLead')) + '</p>';
+  html += '<div class="card"><div class="row">' +
+    '<button class="btn btn-primary" id="addRoomBtn" type="button">＋ ' + esc(t('addRoom')) + '</button>' +
+    '<button class="btn btn-accent" id="addBookingBtn" type="button">＋ ' + esc(t('addBooking')) + '</button>' +
+    '<button class="btn" data-roommode="week" aria-pressed="' + (roomViewMode === 'week') + '" type="button">' + esc(t('weekView')) + '</button>' +
+    '<button class="btn" data-roommode="month" aria-pressed="' + (roomViewMode === 'month') + '" type="button">' + esc(t('monthView')) + '</button>' +
+    '<button class="btn" id="roomPrevBtn" type="button">◀ ' + esc(t('prevPeriod')) + '</button>' +
+    '<button class="btn" id="roomNextBtn" type="button">' + esc(t('nextPeriod')) + ' ▶</button>' +
+    '<button class="btn" id="printWeekBtn" type="button">' + esc(t('printWeekTable')) + '</button></div>' +
+    '<p class="item-meta">' + esc(from) + ' ~ ' + esc(to) + '</p>' +
+    ((state.rooms || []).length ? (state.rooms || []).map(function (r) {
+      return '<span class="badge">' + esc(r.name) +
+        (r.capacity ? ' · ' + r.capacity + esc(t('people')) : '') + '</span> ' +
+        '<button class="btn btn-sm btn-danger" data-delroom="' + r.id + '" type="button" aria-label="' +
+        esc(t('delete') + ' ' + r.name) + '">✕</button> ';
+    }).join('') : '<p>' + esc(t('noRooms')) + '</p>') + '</div>';
+  var byDay = {};
+  entries.forEach(function (e) { (byDay[e.date] = byDay[e.date] || []).push(e); });
+  var days = [];
+  for (var d = from; d <= to; d = C.addDays(d, 1)) days.push(d);
+  html += '<div class="grid grid-2">' + days.map(function (day) {
+    var list = byDay[day] || [];
+    return '<section class="card" aria-label="' + esc(day) + '"><h2 style="margin-top:0">' +
+      esc(day) + '</h2>' + (list.map(function (e) {
+        return '<div class="list-item"><div><span class="item-title">' + esc(e.room) +
+          '</span> <span class="badge' + (e.status === 'pending' ? ' badge-warn' : ' badge-ok') + '">' +
+          esc(e.kind === 'event' ? t('eventOccupies') :
+            t(e.status === 'pending' ? 'bookingPending' : 'bookingConfirmed')) + '</span>' +
+          '<div class="item-meta">' + esc(e.time) + '–' + esc(e.endTime || '') + ' · ' +
+          esc(e.title) + (e.bookedBy ? ' · ' + esc(e.bookedBy) : '') + '</div></div>' +
+          (e.status === 'pending' && can('rooms', 'approve')
+            ? '<div class="row"><button class="btn btn-sm btn-primary" data-roomapprove="' + e.id +
+              '" type="button">' + esc(t('approve')) + '</button>' +
+              '<button class="btn btn-sm btn-danger" data-roomreject="' + e.id +
+              '" type="button">' + esc(t('reject')) + '</button></div>' : '') +
+          '</div>';
+      }).join('') || '<p class="item-meta">' + esc(t('noData')) + '</p>') + '</section>';
+  }).join('') + '</div>';
+  return html;
+}
+function openRoomForm() {
+  openModal(t('addRoom'),
+    field(t('roomName') + ' *', 'name', '', 'required') +
+    '<div class="form-grid">' + field(t('roomFloor'), 'floor', '') +
+    field(t('roomCapacity'), 'capacity', '', 'type="number" min="0"') + '</div>',
+    function (d) {
+      if (!d.name) { toast(t('required')); return false; }
+      state.rooms = state.rooms || [];
+      state.rooms.push({ id: C.uid('roomdef'), name: d.name, floor: d.floor,
+        capacity: Math.max(0, parseInt(d.capacity, 10) || 0) });
+      save(); render(); toast(t('saved'));
+    });
+}
+function openBookingForm() {
+  var roomOpts = (state.rooms || []).map(function (r) {
+    return { value: r.id, label: r.name };
+  });
+  openModal(t('addBooking'),
+    (roomOpts.length ? selectField(t('roomName'), 'roomId', roomOpts, roomOpts[0].value)
+      : field(t('roomName') + ' *', 'roomName', '', 'required')) +
+    field(t('bookingTitle') + ' *', 'title', '', 'required') +
+    '<div class="form-grid">' +
+    field(t('date'), 'date', C.todayStr(), 'type="date" required') +
+    field(t('startTime'), 'time', '10:00', 'type="time" required') +
+    field(t('endTime'), 'endTime', '11:00', 'type="time"') +
+    field(t('bookedBy'), 'bookedBy', actor()) + '</div>' +
+    areaField(t('note'), 'note', ''),
+    function (d) {
+      var room = (state.rooms || []).find(function (r) { return r.id === d.roomId; });
+      var res = C.addRoomBooking(state, { roomId: d.roomId || '',
+        roomName: room ? room.name : (d.roomName || ''), title: d.title,
+        date: d.date, time: d.time, endTime: d.endTime || d.time,
+        bookedBy: d.bookedBy, note: d.note,
+        approved: can('rooms', 'approve') && !state.settings.roomApproval });
+      if (!res.ok) {
+        toast(res.error === 'conflict' ? '⚠ ' + t('roomConflict') + '：' +
+          res.conflicts.map(function (c) { return c.title + ' ' + c.time; }).join('、')
+          : t('required'));
+        return false;
+      }
+      save(); render(); toast(t('saved'));
+    });
+}
+
+/* ---- kiosk ---- */
+function kioskResetIdle() {
+  clearTimeout(kioskTimer);
+  var sec = Math.max(15, state.settings.kioskIdleSec || 60);
+  kioskTimer = setTimeout(function () {
+    kioskMsg = ''; if (view === 'kiosk') render();
+  }, sec * 1000);
+}
+function viewKiosk() {
+  var ev = eventById(kioskEventId);
+  if (!ev) return '<div class="card"><p>' + esc(t('noData')) + '</p></div>';
+  var stats = C.attendanceStats(state, ev.id);
+  var pickups = C.pickupList(state, ev.id).filter(function (x) {
+    return x.checkedIn && x.pickupStatus !== 'verified';
+  });
+  return '<section class="kiosk" aria-label="' + esc(t('kioskTitle')) + '">' +
+    '<h1 style="font-size:2.2rem;text-align:center">' + esc(t('kioskWelcome')) + '</h1>' +
+    '<p style="text-align:center;font-size:1.4rem"><strong>' + esc(ev.title) + '</strong> · ' +
+    esc(ev.date) + ' ' + esc(ev.time || '') + ' · ' + esc(t('attended')) + ' ' +
+    stats.attended + '/' + stats.confirmed + '</p>' +
+    (kioskMsg ? '<div class="notice-box" role="status" style="text-align:center;font-size:1.5rem">' +
+      esc(kioskMsg) + '</div>' : '') +
+    '<div class="card"><div class="row" style="justify-content:center">' +
+    '<input id="kioskCode" placeholder="GS-0001" aria-label="' + esc(t('kioskCode')) +
+    '" style="flex:1;min-width:220px;font-size:1.6rem;text-align:center" autocomplete="off">' +
+    '<button class="btn btn-primary btn-big" id="kioskCodeBtn" type="button">' + esc(t('present')) + '</button>' +
+    '<button class="btn btn-accent btn-big" id="kioskScanBtn" type="button">📷 ' + esc(t('kioskScan')) + '</button>' +
+    '</div><p class="item-meta" style="text-align:center">' + esc(t('scanLimitNote')) + '</p></div>' +
+    (pickups.length ? '<div class="card"><h2 style="margin-top:0">' + esc(t('kioskPickup')) +
+      '</h2>' + pickups.map(function (x) {
+        return '<div class="list-item"><div><span class="item-title">' + esc(x.name) +
+          '</span><div class="item-meta">' + esc(t('pickupPersons')) + '：' +
+          esc(x.pickupPersons || x.childNote || '—') + '</div></div>' +
+          '<button class="btn btn-primary btn-big" data-kioskpickup="' + x.regId +
+          '" type="button">' + esc(t('pickupVerify')) + '</button></div>';
+      }).join('') + '</div>' : '') +
+    '<div class="row" style="justify-content:center;margin-top:1.5rem">' +
+    '<button class="btn" id="kioskExitBtn" type="button">🔒 ' + esc(t('kioskExit')) + '</button></div></section>';
+}
+function kioskCheckin(code) {
+  var parsed = C.parseScannedCode(code);
+  var res = C.checkinByCode(state, kioskEventId, parsed.code || code);
+  if (res.ok) {
+    kioskMsg = '✓ ' + res.registration.name + ' — ' + t('kioskDone');
+    save();
+  } else {
+    kioskMsg = '⚠ ' + t(res.error === 'not-registered' ? 'kioskNotReg' : 'codeNotFound');
+  }
+  render();
+}
+function exitKiosk() {
+  function done() {
+    kioskEventId = ''; kioskMsg = ''; clearTimeout(kioskTimer);
+    view = 'checkin'; render();
+  }
+  var admins = (state.users || []).filter(function (u) { return u.pinHash && !u.disabled; });
+  if (!state.settings.pinHash && !admins.length) { confirmAction(t('kioskExit'), done); return; }
+  openModal(t('kioskExit'), field('PIN', 'pin', '',
+    'type="password" inputmode="numeric" maxlength="8"'), function (d) {
+    var ok = (state.settings.pinHash && C.hashPin(d.pin) === state.settings.pinHash) ||
+      admins.some(function (u) { return C.verifyUserPin(u, d.pin); });
+    if (!ok) { toast(t('pinWrong')); return false; }
+    done();
+  });
+}
+
+/* ---- learning centre ---- */
+var FAQ_KEYS = [['faq1Q', 'faq1A'], ['faq2Q', 'faq2A'], ['faq3Q', 'faq3A'],
+  ['faq4Q', 'faq4A'], ['faq5Q', 'faq5A'], ['faq6Q', 'faq6A']];
+var TASK_KEYS = ['taskReception', 'taskSecretary', 'taskFinance', 'taskVolunteer', 'taskPastor'];
+function viewLearn() {
+  var q = faqQuery.toLowerCase();
+  var faqs = FAQ_KEYS.filter(function (pair) {
+    return !q || (t(pair[0]) + t(pair[1])).toLowerCase().indexOf(q) >= 0;
+  });
+  return '<h1>' + esc(t('learnTitle')) + '</h1><p class="lead">' + esc(t('learnLead')) + '</p>' +
+    '<div class="card"><h2 style="margin-top:0">' + esc(t('wizardTitle')) + '</h2>' +
+    '<ol><li>' + esc(t('wizardOrg')) + '</li><li>' + esc(t('wizardUsers')) + '</li><li>' +
+    esc(t('wizardBackup')) + '</li><li>' + esc(t('wizardDemo')) + '</li></ol>' +
+    '<div class="row"><button class="btn btn-primary btn-big" id="wizardBtn" type="button">' +
+    esc(t('wizardStart')) + '</button>' +
+    '<button class="btn btn-big" id="printQuickBtn" type="button">' + esc(t('printQuickCard')) +
+    '</button></div></div>' +
+    '<h2>' + esc(t('taskCards')) + '</h2><div class="grid grid-2">' +
+    TASK_KEYS.map(function (k, i) {
+      return '<div class="card"><p style="font-size:1.1rem">' + esc(t(k)) + '</p>' +
+        '<button class="btn" data-readtask="' + i + '" type="button">🔊 ' +
+        esc(t('readTask')) + '</button></div>';
+    }).join('') + '</div>' +
+    '<div class="card"><h2 style="margin-top:0">' + esc(t('faqTitle')) + '</h2>' +
+    '<input id="faqSearch" placeholder="' + esc(t('faqSearch')) + '" value="' + esc(faqQuery) +
+    '" aria-label="' + esc(t('faqSearch')) + '">' +
+    (faqs.map(function (pair) {
+      return '<details style="margin-top:1rem"><summary style="font-weight:700;cursor:pointer;min-height:44px">' +
+        esc(t(pair[0])) + '</summary><p>' + esc(t(pair[1])) + '</p></details>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>' +
+    '<div class="card"><h2 style="margin-top:0">' + esc(t('knownLimits')) + '</h2><ul>' +
+    ['limit1', 'limit2', 'limit3', 'limit4', 'limit5', 'limit6'].map(function (k) {
+      return '<li>' + esc(t(k)) + '</li>';
+    }).join('') + '</ul></div>';
+}
+function openWizard(step) {
+  step = step || 0;
+  if (step === 0) {
+    openModal(t('wizardTitle') + ' · ' + t('wizardOrg'),
+      selectField(t('orgType'), 'orgType', C.ORG_TYPES.map(function (ot) {
+        return { value: ot, label: t('org' + ot.charAt(0).toUpperCase() + ot.slice(1)) };
+      }), orgType()), function (d) {
+        state.settings.orgType = d.orgType; save(); openWizard(1); return false;
+      });
+  } else if (step === 1) {
+    openModal(t('wizardTitle') + ' · ' + t('wizardUsers'),
+      '<p>' + esc(t('usersLead')) + '</p>', function () { openWizard(2); return false; });
+  } else if (step === 2) {
+    openModal(t('wizardTitle') + ' · ' + t('wizardBackup'),
+      '<p>' + esc(t('privacyNote')) + '</p><p>' + esc(t('updateNote')) + '</p>',
+      function () { openWizard(3); return false; });
+  } else {
+    openModal(t('wizardTitle') + ' · ' + t('wizardDemo'),
+      '<p>' + esc(t('firstRun')) + '</p>' +
+      checkField(t('loadDemo'), 'loadDemoNow', !C.hasAnyData(state)),
+      function (d) {
+        state.settings.tutorialDone = true;
+        if (d.loadDemoNow) loadDemo();
+        save(); closeModal(); view = 'today'; render(); toast(t('wizardDone'));
+        return false;
+      });
+  }
+  var submit = $('#modalForm button[type="submit"]');
+  if (submit && step < 3) submit.textContent = t('nextPeriod');
+  if (submit && step === 3) submit.textContent = t('wizardDone');
+}
+
+/* ---- finance plus (in reports) ---- */
+function financeHtml() {
+  if (!can('donations', 'view') && !can('claims', 'view')) return '';
+  var month = C.todayStr().slice(0, 7), year = C.todayStr().slice(0, 4);
+  var fin = C.budgetVsActual(state, month);
+  var close = C.monthCloseChecklist(state, month);
+  var arrears = C.arrearsFollowups(state, month);
+  var money = function (n) { return C.fmtMoney(n, state.org.currency); };
+  var closeLabels = { donationsVerified: 'closeDonations', claimsSettled: 'closeClaims',
+    feesCollected: 'closeFees', backupFresh: 'closeBackup' };
+  return '<div class="card"><h2 style="margin-top:0">' + esc(t('finTitle')) + ' · ' +
+    esc(t('budgetVsActual')) + '（' + esc(month) + '）</h2>' +
+    '<div class="grid grid-3">' +
+    statCard(t('income'), money(fin.income), 'reports') +
+    statCard(t('expense'), money(fin.totalExpense), 'reports') +
+    statCard(t('net'), money(fin.net), 'reports') + '</div>' +
+    '<p class="item-meta">' + esc(t('claimExpense')) + ' ' + esc(money(fin.claimExpense)) +
+    ' · ' + esc(t('maintExpense')) + ' ' + esc(money(fin.maintenanceExpense)) + '</p>' +
+    (fin.budgetRows.length ? '<div class="table-wrap"><table><thead><tr><th>' +
+      esc(t('colCategory')) + '</th><th>' + esc(t('budgetVsActual')) + '</th><th>%</th></tr></thead><tbody>' +
+      fin.budgetRows.map(function (r) {
+        return '<tr><td>' + esc(claimCatLabel(r.category)) + '</td><td>' +
+          esc(money(r.actual)) + ' / ' + esc(money(r.budget)) + '</td><td>' +
+          (r.over ? '⚠ ' : '') + r.pct + '%</td></tr>';
+      }).join('') + '</tbody></table></div>' : '') +
+    '<h3>' + esc(t('monthClose')) + '（' + close.doneCount + '/' + close.total + '）</h3>' +
+    close.items.map(function (i) {
+      return '<div class="item-meta">' + (i.done ? '✓' : '○') + ' ' +
+        esc(t(closeLabels[i.key])) + (i.count > 0 ? '（' + i.count + '）' : '') + '</div>';
+    }).join('') +
+    '<h3>' + esc(t('arrearsFollow')) + '（' + arrears.length + '）</h3>' +
+    (arrears.map(function (a, i) {
+      return '<div class="list-item"><div><span class="item-title">' + esc(a.name) +
+        '</span>' + (a.overdue ? ' <span class="badge badge-danger">' + esc(t('feeArrears')) + '</span>' : '') +
+        '<div class="item-meta">' + esc(t('feeOutstanding')) + ' ' + esc(money(a.outstanding)) +
+        (a.dueDate ? ' · ' + esc(a.dueDate) : '') + '</div></div>' +
+        '<button class="btn btn-sm" data-arrearsmsg="' + i + '" type="button">' +
+        esc(t('copyArrearsMsg')) + '</button></div>';
+    }).join('') || '<p class="item-meta">' + esc(t('noData')) + '</p>') +
+    '<h3>' + esc(t('annualPack')) + ' ' + esc(year) + '</h3>' +
+    '<p class="item-meta">' + esc(t('annualPackNote')) + '</p>' +
+    '<button class="btn btn-primary btn-big" id="annualPackBtn" type="button">' +
+    esc(t('downloadAnnual')) + '</button></div>';
+}
+
+/* ---- care ---- */
+function viewCare() {
+  if (!can('care', 'view'))
+    return '<h1>' + esc(t('careTitle')) + '</h1><div class="card"><p>🔒 ' +
+      esc(t('noPermission')) + '</p></div>';
+  var absent = C.absenceFollowups(state, 3);
+  var bdays = state.settings.birthdayReminders === false ? [] :
+    C.upcomingBirthdays(state, 7, C.todayStr());
+  var records = (state.careRecords || []).slice().sort(function (a, b) {
+    return a.date < b.date ? 1 : -1;
+  });
+  var kindLabel = { visit: 'careVisit', call: 'careCall', prayer: 'carePrayer', other: 'careOther' };
+  return '<h1>' + esc(t('careTitle')) + '</h1><p class="lead">' + esc(t('careLead')) + '</p>' +
+    '<div class="card"><h2 style="margin-top:0">' + esc(t('absenceList')) + '</h2>' +
+    (absent.map(function (a) {
+      return '<div class="list-item"><div><span class="item-title">' + esc(a.name) +
+        '</span> <span class="badge badge-warn">' + esc(t('absenceStreak')) + ' ' + a.streak +
+        '</span><div class="item-meta">' + esc(a.group) + ' · ' + esc(t('lastAttended')) +
+        '：' + esc(a.lastAttended || '—') + ' · ' + esc(a.lastEvent) + ' ' +
+        esc(a.lastDate) + '</div></div>' +
+        '<button class="btn btn-sm btn-primary" data-carefor="' + a.memberId +
+        '" type="button">＋ ' + esc(t('addCare')) + '</button></div>';
+    }).join('') || '<p>' + esc(t('noAbsence')) + '</p>') + '</div>' +
+    '<div class="card"><h2 style="margin-top:0">🎂 ' + esc(t('birthdaysSoon')) + '</h2>' +
+    (bdays.map(function (b) {
+      return '<div class="list-item"><div><span class="item-title">' + esc(b.name) +
+        '</span><div class="item-meta">' + esc(b.date) + '（' + esc(b.birthday) +
+        '）</div></div></div>';
+    }).join('') || '<p class="item-meta">' + esc(t('noData')) + '</p>') + '</div>' +
+    '<div class="card"><div class="row-between"><h2 style="margin:0">' + esc(t('careTitle')) +
+    '（' + records.length + '）</h2><div class="row">' +
+    '<button class="btn btn-primary" id="addCareBtn" type="button">＋ ' + esc(t('addCare')) + '</button>' +
+    (can('care', 'export') || !curUser()
+      ? '<button class="btn" id="exportCareBtn" type="button">' + esc(t('exportCSV')) + '</button>' : '') +
+    '</div></div>' +
+    (records.slice(0, 200).map(function (r) {
+      var m = r.memberId ? memberById(r.memberId) : null;
+      return '<div class="list-item"><div><span class="item-title">' +
+        esc(m ? m.name : r.name) + '</span> <span class="badge">' +
+        esc(t(kindLabel[r.kind] || 'careOther')) + '</span>' +
+        '<div class="item-meta">' + esc(r.date) + (r.by ? ' · ' + esc(r.by) : '') +
+        (r.nextFollowUp ? ' · ' + esc(t('nextFollowUp')) + ' ' + esc(r.nextFollowUp) : '') +
+        (r.note ? '<br>' + esc(r.note) : '') + '</div></div>' +
+        '<button class="btn btn-sm btn-danger" data-delcare="' + r.id + '" type="button">' +
+        esc(t('delete')) + '</button></div>';
+    }).join('') || '<p>' + esc(t('noData')) + '</p>') + '</div>';
+}
+function openCareForm(memberId) {
+  var opts = state.members.map(function (m) { return { value: m.id, label: m.name }; });
+  openModal(t('addCare'),
+    (opts.length ? selectField(t('name'), 'memberId', opts, memberId || opts[0].value)
+      : field(t('name'), 'name', '')) +
+    '<div class="form-grid">' +
+    selectField(t('careKind'), 'kind', [
+      { value: 'visit', label: t('careVisit') }, { value: 'call', label: t('careCall') },
+      { value: 'prayer', label: t('carePrayer') }, { value: 'other', label: t('careOther') }], 'visit') +
+    field(t('date'), 'date', C.todayStr(), 'type="date"') +
+    field(t('nextFollowUp'), 'nextFollowUp', '', 'type="date"') + '</div>' +
+    areaField(t('careNote'), 'note', ''),
+    function (d) {
+      var m = d.memberId ? memberById(d.memberId) : null;
+      var res = C.addCareRecord(state, { memberId: d.memberId || '',
+        name: m ? m.name : (d.name || ''), kind: d.kind, date: d.date,
+        note: d.note, by: actor(), nextFollowUp: d.nextFollowUp });
+      if (!res.ok) { toast(t('required')); return false; }
+      save(); render(); toast(t('saved'));
+    });
+}
+
+/* ---- update check + privacy (settings) ---- */
+function showUpdatePopup(remote) {
+  var notes = (remote.notes && (remote.notes[lang()] || remote.notes['zh-Hant'])) || '';
+  var root = $('#popupRoot');
+  if (!root) return;
+  root.innerHTML = '<div class="popup-card" role="status" aria-live="polite">' +
+    '<div class="popup-title">⬆ ' + esc(t('updateAvailable')) + ' v' + esc(remote.version) +
+    '</div><div class="item-meta">' + esc(t('currentVersion')) + ' v' + esc(C.VERSION) +
+    (notes ? '<br>' + esc(t('whatsNew')) + '：' + esc(notes) : '') + '</div>' +
+    '<div class="row"><button class="btn btn-sm btn-primary" id="updNowBtn" type="button">' +
+    esc(t('updateNow')) + '</button>' +
+    '<button class="btn btn-sm" id="updLaterBtn" type="button">' + esc(t('updateLater')) + '</button>' +
+    '<button class="btn btn-sm" id="updSkipBtn" type="button">' + esc(t('updateSkip')) + '</button>' +
+    '<button class="btn btn-sm" id="updCloseBtn" type="button" aria-label="' + esc(t('close')) + '">✕</button></div></div>';
+  function close() { root.innerHTML = ''; }
+  $('#updCloseBtn').onclick = close;
+  $('#updLaterBtn').onclick = function () {
+    var ps = popupState(); ps.snoozed = ps.snoozed || {};
+    ps.snoozed['update:' + remote.version] = Date.now() + 24 * 3600 * 1000;
+    savePopupState(ps); close();
+  };
+  $('#updSkipBtn').onclick = function () {
+    state.settings.skippedVersion = remote.version; save(); close();
+  };
+  $('#updNowBtn').onclick = function () {
+    close();
+    if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistration) {
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (reg) reg.update();
+        setTimeout(function () { location.reload(); }, 600);
+      }).catch(function () { location.reload(); });
+    } else location.reload();
+  };
+}
+function checkForUpdate(manual) {
+  if (!navigator.onLine) { if (manual) toast(t('updateOffline')); return; }
+  if (manual) toast(t('updateChecking'));
+  fetch(VERSION_URL, { cache: 'no-store' }).then(function (res) {
+    if (!res.ok) throw new Error('http');
+    return res.json();
+  }).then(function (remote) {
+    state.settings.lastUpdateCheckAt = new Date().toISOString(); save();
+    if (C.shouldShowUpdate(C.VERSION, remote, state.settings.skippedVersion)) {
+      var ps = popupState();
+      var snoozedUntil = (ps.snoozed || {})['update:' + remote.version] || 0;
+      if (manual || snoozedUntil <= Date.now()) showUpdatePopup(remote);
+    } else if (manual) toast('✓ ' + t('updateLatest') + ' v' + C.VERSION);
+  }).catch(function () { if (manual) toast(t('updateOffline')); });
+}
+function v140SettingsHtml() {
+  var s = state.settings;
+  var ret = s.retentionYears || {};
+  var delLog = (state.deletionAudit || []).slice(-10).reverse();
+  var archLog = (state.archiveLog || []).slice(-5).reverse();
+  return '<div class="card"><h2 style="margin-top:0">⬆ ' + esc(t('updateTitle')) + '</h2>' +
+    '<p class="item-meta">' + esc(t('currentVersion')) + ' v' + esc(C.VERSION) + '<br>' +
+    esc(t('updateNote')) + '</p>' +
+    checkField(t('updateAuto'), 'updateCheck', s.updateCheck !== false) +
+    '<button class="btn btn-primary" id="checkUpdateBtn" type="button">' +
+    esc(t('updateCheck')) + '</button></div>' +
+    '<div class="card"><h2 style="margin-top:0">🔐 ' + esc(t('privacyTitle')) + '</h2>' +
+    '<p class="item-meta">' + esc(t('retentionNote')) + '</p><div class="form-grid">' +
+    field(t('retentionRegs'), 'retRegs', ret.registrations == null ? 3 : ret.registrations, 'type="number" min="0" max="30"') +
+    field(t('retentionCare'), 'retCare', ret.careRecords == null ? 2 : ret.careRecords, 'type="number" min="0" max="30"') +
+    field(t('retentionLogin'), 'retLogin', ret.loginAudit == null ? 1 : ret.loginAudit, 'type="number" min="0" max="30"') +
+    '</div><div class="row"><button class="btn" id="retentionPreviewBtn" type="button">' +
+    esc(t('retentionPreviewBtn')) + '</button>' +
+    '<button class="btn btn-accent" id="retentionArchiveBtn" type="button">' + esc(t('retentionArchive')) + '</button>' +
+    '<button class="btn" id="retentionAnonBtn" type="button">' + esc(t('retentionAnonymize')) + '</button></div>' +
+    '<div id="retentionResult"></div>' +
+    '<h3>' + esc(t('memberDataExport')) + '</h3><p class="item-meta">' +
+    esc(t('memberDataNote')) + '</p><div class="row">' +
+    '<select id="memberExportSel" style="flex:1;min-width:200px" aria-label="' +
+    esc(t('memberDataExport')) + '">' + state.members.map(function (m) {
+      return '<option value="' + m.id + '">' + esc(m.name + ' ' + m.code) + '</option>';
+    }).join('') + '</select>' +
+    '<button class="btn" id="memberExportBtn" type="button">' + esc(t('exportCSV')) + ' JSON</button></div>' +
+    (delLog.length ? '<h3>' + esc(t('deletionAudit')) + '</h3>' + delLog.map(function (x) {
+      return '<div class="item-meta">' + esc(String(x.at).slice(0, 16).replace('T', ' ')) +
+        ' · ' + esc(x.actor) + ' · ' + esc(x.kind) + ' · ' + esc(x.label) + '</div>';
+    }).join('') : '') +
+    (archLog.length ? '<h3>' + esc(t('archiveLog')) + '</h3>' + archLog.map(function (x) {
+      return '<div class="item-meta">' + esc(String(x.at).slice(0, 16).replace('T', ' ')) +
+        ' · ' + esc(x.mode) + ' · ' + esc(JSON.stringify(x.counts)) + '</div>';
+    }).join('') : '') + '</div>' +
+    '<div class="card"><h2 style="margin-top:0">' + esc(t('knownLimits')) + '</h2><ul>' +
+    ['limit1', 'limit2', 'limit3', 'limit4', 'limit5', 'limit6'].map(function (k) {
+      return '<li>' + esc(t(k)) + '</li>';
+    }).join('') + '</ul></div>';
+}
+function wireV140() {
+  /* rooms */
+  var arb = $('#addRoomBtn'); if (arb) arb.onclick = function () {
+    if (needPerm('rooms', 'edit')) openRoomForm();
+  };
+  var abb = $('#addBookingBtn'); if (abb) abb.onclick = function () {
+    if (needPerm('rooms', 'edit')) openBookingForm();
+  };
+  on('[data-roommode]', function (el) { roomViewMode = el.dataset.roommode; render(); });
+  var rpv = $('#roomPrevBtn'); if (rpv) rpv.onclick = function () {
+    roomAnchor = roomViewMode === 'month'
+      ? C.addDays(roomAnchor.slice(0, 7) + '-01', -1) : C.addDays(roomAnchor, -7);
+    render();
+  };
+  var rnx = $('#roomNextBtn'); if (rnx) rnx.onclick = function () {
+    if (roomViewMode === 'month') {
+      var p = roomAnchor.split('-');
+      roomAnchor = C.todayStr(new Date(+p[0], +p[1], 1));
+    } else roomAnchor = C.addDays(roomAnchor, 7);
+    render();
+  };
+  on('[data-delroom]', function (el) {
+    confirmAction(t('confirmDelete'), function () {
+      snapshot();
+      var room = (state.rooms || []).find(function (r) { return r.id === el.dataset.delroom; });
+      C.logDeletion(state, actor(), 'room', el.dataset.delroom, room ? room.name : '');
+      state.rooms = (state.rooms || []).filter(function (r) { return r.id !== el.dataset.delroom; });
+      save(); render(); toast(t('deleted'), true);
+    });
+  });
+  on('[data-roomapprove]', function (el) {
+    var res = C.respondRoomBooking(state, el.dataset.roomapprove, true, actor());
+    if (!res.ok) toast(res.error === 'conflict' ? '⚠ ' + t('roomConflict') : t('error'));
+    else { save(); render(); toast(t('bookingConfirmed')); }
+  });
+  on('[data-roomreject]', function (el) {
+    C.respondRoomBooking(state, el.dataset.roomreject, false, actor());
+    save(); render(); toast(t('bookingRejected'));
+  });
+  var pwb = $('#printWeekBtn'); if (pwb) pwb.onclick = function () {
+    var from = mondayOf(roomAnchor || C.todayStr()), to = C.addDays(from, 6);
+    var entries = C.roomCalendarEntries(state, from, to);
+    printHtml(t('roomsTitle') + ' ' + from + ' ~ ' + to,
+      '<table><tr><th>' + esc(t('date')) + '</th><th>' + esc(t('startTime')) +
+      '</th><th>' + esc(t('roomName')) + '</th><th>' + esc(t('bookingTitle')) +
+      '</th><th>' + esc(t('bookedBy')) + '</th></tr>' +
+      entries.map(function (e) {
+        return '<tr><td>' + esc(e.date) + '</td><td>' + esc(e.time) + '–' +
+          esc(e.endTime || '') + '</td><td>' + esc(e.room) + '</td><td>' +
+          esc(e.title) + '</td><td>' + esc(e.bookedBy) + '</td></tr>';
+      }).join('') + '</table>');
+  };
+  /* kiosk */
+  var ksb = $('#kioskStartBtn'); if (ksb) ksb.onclick = function () {
+    kioskEventId = checkinEventId; kioskMsg = ''; view = 'kiosk'; render();
+  };
+  var kcb = $('#kioskCodeBtn'); if (kcb) kcb.onclick = function () {
+    kioskCheckin($('#kioskCode').value);
+  };
+  var kci = $('#kioskCode'); if (kci) {
+    kci.focus();
+    kci.onkeydown = function (e) { if (e.key === 'Enter') kioskCheckin(kci.value); };
+  }
+  var ksc = $('#kioskScanBtn'); if (ksc) ksc.onclick = function () {
+    startScanGeneric(function (raw) { kioskCheckin(raw); }, t('kioskScan'));
+  };
+  on('[data-kioskpickup]', function (el) {
+    var x = C.pickupList(state, kioskEventId).find(function (p) {
+      return p.regId === el.dataset.kioskpickup;
+    });
+    openModal(t('kioskPickup') + ' · ' + (x ? x.name : ''),
+      field(t('pickupPersons'), 'byName', x ? (x.pickupPersons || '') : '') +
+      field(t('pickupCode'), 'code', ''),
+      function (d) {
+        var res = C.verifyPickup(state, el.dataset.kioskpickup, d.byName, d.code);
+        if (!res.ok) { toast(t('pickupMismatch')); return false; }
+        kioskMsg = '✓ ' + t('pickupVerified') + '：' + (x ? x.name : '');
+        save(); render();
+      });
+  });
+  var keb = $('#kioskExitBtn'); if (keb) keb.onclick = exitKiosk;
+  if (view === 'kiosk') kioskResetIdle();
+  /* learn */
+  var wb = $('#wizardBtn'); if (wb) wb.onclick = function () { openWizard(0); };
+  var fs2 = $('#faqSearch'); if (fs2) fs2.oninput = function () {
+    faqQuery = fs2.value;
+    var pos = fs2.selectionStart; render();
+    var again = $('#faqSearch');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  };
+  on('[data-readtask]', function (el) {
+    if (!('speechSynthesis' in window)) { toast(t('error')); return; }
+    var u = new SpeechSynthesisUtterance(t(TASK_KEYS[+el.dataset.readtask]));
+    u.lang = 'zh-HK'; u.rate = 0.95;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  });
+  var pqb = $('#printQuickBtn'); if (pqb) pqb.onclick = function () {
+    printHtml(t('learnTitle'), TASK_KEYS.map(function (k) {
+      return '<p>' + esc(t(k)) + '</p>';
+    }).join('') + FAQ_KEYS.map(function (pair) {
+      return '<h2>' + esc(t(pair[0])) + '</h2><p>' + esc(t(pair[1])) + '</p>';
+    }).join(''));
+  };
+  /* finance */
+  var apb = $('#annualPackBtn'); if (apb) apb.onclick = function () {
+    var year = C.todayStr().slice(0, 4);
+    var zip = C.makeZip(C.annualPackFiles(state, year));
+    var blob = new Blob([zip], { type: 'application/zip' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'gathersteward-annual-' + year + '.zip';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    toast(t('saved'));
+  };
+  on('[data-arrearsmsg]', function (el) {
+    var a = C.arrearsFollowups(state, C.todayStr().slice(0, 7))[+el.dataset.arrearsmsg];
+    if (!a) return;
+    copyText((state.org.name || t('appName')) + '\n' + a.name + ' ' + t('feeArrears') +
+      '（' + a.month + '）：' + t('feeOutstanding') + ' ' +
+      C.fmtMoney(a.outstanding, state.org.currency) +
+      (a.dueDate ? '\n' + t('dueDate') + '：' + a.dueDate : '') +
+      '\n多謝你，請盡快處理，如有困難請聯絡我哋。');
+  });
+  /* care */
+  var acb2 = $('#addCareBtn'); if (acb2) acb2.onclick = function () {
+    if (needPerm('care', 'edit')) openCareForm('');
+  };
+  on('[data-carefor]', function (el) { openCareForm(el.dataset.carefor); });
+  on('[data-delcare]', function (el) {
+    confirmAction(t('confirmDelete'), function () {
+      snapshot();
+      C.logDeletion(state, actor(), 'careRecord', el.dataset.delcare, '');
+      state.careRecords = (state.careRecords || []).filter(function (r) {
+        return r.id !== el.dataset.delcare;
+      });
+      save(); render(); toast(t('deleted'), true);
+    });
+  });
+  var ecb = $('#exportCareBtn'); if (ecb) ecb.onclick = function () {
+    confirmAction(t('exportCareWarn'), function () {
+      var rows = [['date', 'name', 'kind', 'by', 'nextFollowUp', 'note']]
+        .concat((state.careRecords || []).map(function (r) {
+          var m = r.memberId ? memberById(r.memberId) : null;
+          return [r.date, m ? m.name : r.name, r.kind, r.by, r.nextFollowUp, r.note];
+        }));
+      download('care-records-sensitive.csv', '\uFEFF' + C.toCSV(rows),
+        'text/csv;charset=utf-8');
+    }, t('confirmExport'));
+  };
+  /* update + privacy */
+  var cub = $('#checkUpdateBtn'); if (cub) cub.onclick = function () { checkForUpdate(true); };
+  function saveRetention() {
+    state.settings.retentionYears = {
+      registrations: Math.max(0, parseInt(($('#retRegs') || {}).value, 10) || 0),
+      careRecords: Math.max(0, parseInt(($('#retCare') || {}).value, 10) || 0),
+      loginAudit: Math.max(0, parseInt(($('#retLogin') || {}).value, 10) || 0) };
+    var uc = $('input[name="updateCheck"]');
+    if (uc) state.settings.updateCheck = uc.checked;
+    save();
+  }
+  var rpb = $('#retentionPreviewBtn'); if (rpb) rpb.onclick = function () {
+    saveRetention();
+    var pv = C.retentionPreview(state, C.todayStr());
+    $('#retentionResult').innerHTML = '<div class="notice-box">' +
+      esc(t('retentionRegs')) + '：' + pv.registrations + ' · ' +
+      esc(t('retentionCare')) + '：' + pv.careRecords + ' · ' +
+      esc(t('retentionLogin')) + '：' + pv.loginAudit + '</div>';
+  };
+  [['#retentionArchiveBtn', 'archive'], ['#retentionAnonBtn', 'anonymize']]
+    .forEach(function (pair) {
+      var btn = $(pair[0]); if (!btn) return;
+      btn.onclick = function () {
+        saveRetention();
+        var pv = C.retentionPreview(state, C.todayStr());
+        confirmAction(t(pair[1] === 'archive' ? 'retentionArchive' : 'retentionAnonymize') +
+          '：' + pv.registrations + '/' + pv.careRecords + '/' + pv.loginAudit,
+          function () {
+            snapshot();
+            C.applyRetention(state, pair[1], actor(), C.todayStr());
+            save(); render(); toast(t('saved'), true);
+          });
+      };
+    });
+  var meb = $('#memberExportBtn'); if (meb) meb.onclick = function () {
+    var sel = $('#memberExportSel'); if (!sel || !sel.value) return;
+    confirmAction(t('exportCareWarn'), function () {
+      var out = C.memberDataExport(state, sel.value);
+      if (!out.ok) { toast(t('error')); return; }
+      download('member-data-' + out.member.code + '.json',
+        JSON.stringify(out, null, 2), 'application/json;charset=utf-8');
+    }, t('confirmExport'));
+  };
+}
+
 
 /* ---------- v1.3.0 wiring ---------- */
 function wireV130() {
@@ -3073,6 +3729,9 @@ return { value: ot, label: t('org' + ot.charAt(0).toUpperCase() + ot.slice(1)) }
 field(t('actorName'), 'actorName', s.actorName || '') +
 checkField(t('gentlePopups'), 'gentlePopups', s.gentlePopups !== false) +
 checkField(t('focusMode'), 'focusMode', !!s.focusMode) +
+checkField(t('birthdayReminders'), 'birthdayReminders', s.birthdayReminders !== false) +
+checkField(t('roomApproval'), 'roomApproval', !!s.roomApproval) +
+field(t('kioskIdle'), 'kioskIdleSec', s.kioskIdleSec || 60, 'type="number" min="15" max="600"') +
 checkField(t('quietHours'), 'quietEnabled', !!(s.quietHours && s.quietHours.enabled)) +
 '<div class="form-grid">' +
 field(t('startTime'), 'quietFrom', (s.quietHours || {}).from || '10:00', 'type="time"') +
@@ -3100,7 +3759,7 @@ esc(t('lockNow')) + '</button>': '') + '</div></div>' +
 '<div class="row" style="margin-top:1rem"><button class="btn" id="integrityBtn" type="button">' +
 esc(t('integrityRun')) + '</button></div><div id="integrityResult"></div>' +
 "<p class=\"item-meta\">" + esc(t('privacyNote')) + '</p></div>' +
-usersHtml() + cloudHtml() + mobileHtml();
+usersHtml() + cloudHtml() + mobileHtml() + v140SettingsHtml();
 }
 
 /* ---------- demo data ---------- */
@@ -3118,6 +3777,7 @@ name: n[0], phone: '9' + (1000000 + i * 137), email: '', group: n[1], tags: [],
 consent: true, emergency: i === 5? '媽媽 91230000': '', childNote: i === 5? '由媽媽接送': '',
 isChild: i === 5, note: '示範', family: i < 2? '陳李家庭': '',
 pickupPersons: i === 5? '媽媽（何太）': '', pickupCode: i === 5? '2468': '',
+birthday: i === 1 ? C.addDays(today, 3).slice(5) : '',
 createdAt: new Date().toISOString()});
 });
 var ev1 = { id: 'demo-ev-1', title: '主日崇拜', date: C.addDays(today, 2), time: '10:00',
@@ -3190,6 +3850,13 @@ receiptNo: 'DEMO-001', payMethod: 'self', advanceAmount: 0,
 receiptPhoto: '', status: 'submitted', audit: [],
 createdAt: new Date().toISOString() });
 }
+if (!(state.rooms || []).length) {
+state.rooms = [{ id: 'demo-room-1', name: orgType() === 'tutoring' ? '課室 A' : '禮堂', floor: '', capacity: 80 },
+{ id: 'demo-room-2', name: orgType() === 'tutoring' ? '課室 B' : '副堂', floor: '', capacity: 30 }];
+C.addRoomBooking(state, { roomId: 'demo-room-2', roomName: state.rooms[1].name,
+title: '示範預訂', date: C.addDays(today, 3), time: '14:00', endTime: '16:00',
+bookedBy: '示範', approved: true });
+}
 save(); render(); toast(t('saved'), true);
 }
 
@@ -3204,11 +3871,12 @@ window.print();
 var VIEWS = { today: viewToday, events: viewEvents, checkin: viewCheckin,
 members: viewMembers, donations: viewDonations, volunteers: viewVolunteers,
 notices: viewNotices, reports: viewReports, ai: viewAI, settings: viewSettings,
-assets: viewAssets, claims: viewClaims};
+assets: viewAssets, claims: viewClaims, rooms: viewRooms, care: viewCare,
+learn: viewLearn, kiosk: viewKiosk};
 
 function sensitiveLocked() {
 return state.settings.pinHash && state.settings.lockSensitive &&!unlocked &&
-(view === 'donations' || view === 'members' || view === 'reports' || view === 'claims');
+(view === 'donations' || view === 'members' || view === 'reports' || view === 'claims' || view === 'care');
 }
 function render() {
 renderChrome();
@@ -3216,6 +3884,7 @@ if (sensitiveLocked()) { showLock(); return;}
 $('#main').innerHTML = VIEWS[view]();
 wire();
 wireV130();
+wireV140();
 renderBottomNav();
 resetIdle();
 setTimeout(checkPopups, 600);
@@ -3344,6 +4013,8 @@ on('[data-editmember]', function (el) { openMemberForm(memberById(el.dataset.edi
 on('[data-delmember]', function (el) {
 confirmAction(t('confirmDelete'), function () {
 snapshot();
+var delMem = memberById(el.dataset.delmember);
+C.logDeletion(state, actor(), 'member', el.dataset.delmember, delMem ? delMem.name : '');
 state.members = state.members.filter(function (m) { return m.id!== el.dataset.delmember;});
 save(); render(); toast(t('deleted'), true);
 });
@@ -3589,6 +4260,14 @@ var otsEl = $('select[name="orgType"]');
 if (otsEl) state.settings.orgType = otsEl.value;
 var anEl = $('input[name="actorName"]');
 if (anEl) state.settings.actorName = anEl.value.trim();
+var bdEl = $('input[name="birthdayReminders"]');
+if (bdEl) state.settings.birthdayReminders = bdEl.checked;
+var raEl = $('input[name="roomApproval"]');
+if (raEl) state.settings.roomApproval = raEl.checked;
+var kiEl = $('input[name="kioskIdleSec"]');
+if (kiEl) state.settings.kioskIdleSec = Math.max(15, parseInt(kiEl.value, 10) || 60);
+var ucEl = $('input[name="updateCheck"]');
+if (ucEl) state.settings.updateCheck = ucEl.checked;
 var gpEl = $('input[name="gentlePopups"]');
 if (gpEl) state.settings.gentlePopups = gpEl.checked;
 var fmEl = $('input[name="focusMode"]');
@@ -3730,11 +4409,29 @@ var integ = C.integrityCheck(s);
 return { ok: r1.ok && r2.waitlisted &&!!c.promoted && rep.summary.length > 0 &&
 bc.bars.length > 10 && integ.issues.length >= 0 &&
 C.qrEncode('GS-A-0001').size === 21 &&
-C.parseScannedCode('GS-A-0001').kind === 'asset', version: C.VERSION};
+C.parseScannedCode('GS-A-0001').kind === 'asset' &&
+C.compareVersion('1.4.0', '1.3.0') === 1 &&
+C.makeZip([{ name: 'a.txt', content: 'hi' }]).length > 50, version: C.VERSION};
 };
 }
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
-navigator.serviceWorker.register('sw.js').catch(function () { /* offline optional */});
+navigator.serviceWorker.register('sw.js').then(function (reg) {
+reg.addEventListener('updatefound', function () {
+var nw = reg.installing;
+if (!nw) return;
+nw.addEventListener('statechange', function () {
+if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+showUpdatePopup({ version: 'new', notes: {} });
+}
+});
+});
+}).catch(function () { /* offline optional */});
+}
+if (state.settings.updateCheck !== false && navigator.onLine) {
+var lastCheck = state.settings.lastUpdateCheckAt || '';
+if (!lastCheck || Date.now() - new Date(lastCheck).getTime() > 24 * 3600 * 1000) {
+setTimeout(function () { checkForUpdate(false); }, 4000);
+}
 }
 render();
 if (state.settings.pinHash &&!unlocked) showLock();

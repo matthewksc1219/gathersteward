@@ -124,7 +124,7 @@ ok(C.hashPin('1234').indexOf('1234') < 0, 'pin hash hides pin');
 
 
 /* ---- report centre v1.1.0 ---- */
-eq(C.VERSION, '1.3.0', 'version 1.3.0');
+eq(C.VERSION, '1.4.0', 'version 1.4.0');
 /* date range presets: 2026-12-19 is a Saturday */
 let rw = C.dateRange('week', '2026-12-19');
 eq(rw.from + '~' + rw.to, '2026-12-14~2026-12-20', 'week range Mon-Sun');
@@ -551,9 +551,9 @@ cs.claims[0].receiptPhoto = 'data:image/jpeg;base64,xxx';
 eq(C.exportData(cs, { includePhotos: false }).data.claims[0].receiptPhoto, '',
   'export can strip receipt photos');
 ok(C.exportData(cs).data.claims[0].receiptPhoto.length > 0, 'export keeps photos by default');
-eq(C.backupFileName('2026-12-19', false), 'gathersteward-backup-2026-12-19-v1.3.0.json',
+eq(C.backupFileName('2026-12-19', false), 'gathersteward-backup-2026-12-19-v1.4.0.json',
   'backup file name');
-eq(C.backupFileName('2026-12-19', true), 'gathersteward-backup-2026-12-19-v1.3.0.gsbak',
+eq(C.backupFileName('2026-12-19', true), 'gathersteward-backup-2026-12-19-v1.4.0.gsbak',
   'encrypted backup file name');
 C.recordBackup(us, { destination: 'download', fileName: 'x.json', bytes: 10 });
 eq(us.backupHistory.length, 1, 'backup history recorded');
@@ -638,6 +638,129 @@ let imp130 = C.validateImport(C.exportData(as));
 ok(imp130.ok && imp130.state.assets.length === as.assets.length,
   'assets survive export/import');
 
+
+/* ---- v1.4.0 update / rooms / finance / care / privacy ---- */
+{
+eq(C.VERSION, '1.4.0', 'version 1.4.0');
+eq(C.compareVersion('1.4.0', '1.3.9'), 1, 'compare newer');
+eq(C.compareVersion('v1.4.0', '1.4.0'), 0, 'compare equal v prefix');
+eq(C.compareVersion('1.3.0', '1.4.0'), -1, 'compare older');
+ok(C.shouldShowUpdate('1.3.0', { version: '1.4.0' }, ''), 'update shown');
+ok(!C.shouldShowUpdate('1.4.0', { version: '1.4.0' }, ''), 'same version hidden');
+ok(!C.shouldShowUpdate('1.3.0', { version: '1.4.0' }, '1.4.0'), 'skipped hidden');
+ok(C.shouldShowUpdate('1.3.0', { version: '1.5.0' }, '1.4.0'), 'newer than skipped shown');
+ok(!C.shouldShowUpdate('1.3.0', null, ''), 'no remote hidden');
+
+let rs140 = C.emptyState();
+rs140.rooms.push({ id: 'rm1', name: '禮堂', capacity: 80 });
+rs140.events.push({ id: 'e1', title: '崇拜', date: '2026-12-20', time: '10:00', endTime: '11:30', venue: '禮堂' });
+let bk1 = C.addRoomBooking(rs140, { roomId: 'rm1', title: '綵排', date: '2026-12-20', time: '12:00', endTime: '13:00', bookedBy: 'A' });
+ok(bk1.ok && bk1.booking.status === 'confirmed', 'room booking confirmed');
+let bkClash = C.addRoomBooking(rs140, { roomId: 'rm1', title: '撞', date: '2026-12-20', time: '12:30', endTime: '13:30' });
+ok(!bkClash.ok && bkClash.error === 'conflict', 'room booking conflict');
+let bkEvent = C.addRoomBooking(rs140, { roomId: 'rm1', title: '撞活動', date: '2026-12-20', time: '10:30', endTime: '11:00' });
+ok(!bkEvent.ok && bkEvent.conflicts[0].kind === 'event', 'event occupies room');
+rs140.settings.roomApproval = true;
+let bkPend = C.addRoomBooking(rs140, { roomId: 'rm1', title: '待批', date: '2026-12-21', time: '10:00', endTime: '11:00' });
+eq(bkPend.booking.status, 'pending', 'room approval pending');
+let bkApprove = C.respondRoomBooking(rs140, bkPend.booking.id, true, '主任');
+ok(bkApprove.ok && bkPend.booking.status === 'confirmed', 'room approve');
+eq(C.respondRoomBooking(rs140, bkPend.booking.id, true, 'x').error, 'bad-state', 'room re-approve blocked');
+let cal = C.roomCalendarEntries(rs140, '2026-12-20', '2026-12-21');
+eq(cal.length, 3, 'room calendar entries incl event');
+ok(cal[0].kind === 'event', 'calendar sorted');
+
+let fin140 = C.emptyState();
+fin140.settings.budgets = { supplies: 1000 };
+fin140.donations.push({ date: '2026-12-05', donor: 'A', fund: '常費', amount: 5000, status: 'verified' },
+  { date: '2026-11-05', donor: 'B', fund: '常費', amount: 999, status: 'verified' });
+fin140.claims.push({ id: 'c1', date: '2026-12-06', category: 'supplies', amount: 1200, status: 'paid', claimant: 'A' },
+  { id: 'c2', date: '2026-12-07', category: 'meals', amount: 300, status: 'submitted', claimant: 'B' });
+fin140.assetMaintenance.push({ id: 'm1', date: '2026-12-08', cost: 200 });
+let bva = C.budgetVsActual(fin140, '2026-12');
+eq(bva.income, 5000, 'budget income month');
+eq(bva.claimExpense, 1200, 'budget claim expense paid only');
+eq(bva.totalExpense, 1400, 'budget total expense');
+eq(bva.net, 3600, 'budget net');
+ok(bva.budgetRows[0].over && bva.budgetRows[0].pct === 120, 'budget over flagged');
+let mc = C.monthCloseChecklist(fin140, '2026-12');
+eq(mc.total, 4, 'month close items');
+ok(mc.items.find(i => i.key === 'claimsSettled').done === false, 'month close claims open');
+fin140.members.push({ id: 'm1', name: '學生甲', phone: '91234567' });
+fin140.feeCharges.push({ id: 'f1', memberId: 'm1', name: '學生甲', month: '2026-12', amount: 800, dueDate: '2026-12-07' });
+let arr = C.arrearsFollowups(fin140, '2026-12');
+eq(arr.length, 1, 'arrears one');
+eq(arr[0].outstanding, 800, 'arrears outstanding');
+eq(arr[0].phone, '91234567', 'arrears phone');
+let pack = C.annualPackFiles(fin140, '2026');
+ok(pack.length >= 5 && pack[0].name.indexOf('2026') === 0, 'annual pack files');
+ok(pack.every(f => f.content.indexOf('careRecords') < 0 || f.name.indexOf('summary.txt') >= 0), 'annual pack no care detail');
+let zipBytes = C.makeZip(pack);
+eq(zipBytes[0], 0x50, 'zip magic P'); eq(zipBytes[1], 0x4b, 'zip magic K');
+ok(C.crc32(C.utf8Bytes('123456789')) === 0xCBF43926, 'crc32 known vector');
+
+let care = C.emptyState();
+care.members.push({ id: 'm1', code: 'GS-0001', name: '甲', group: '團契', birthday: '12-25' },
+  { id: 'm2', code: 'GS-0002', name: '乙', group: '團契', birthday: '2020-12-20' });
+for (let i = 0; i < 4; i++) {
+  care.events.push({ id: 'e' + i, title: '聚會' + i, date: '2026-11-' + (1 + i * 7), time: '10:00' });
+  care.registrations.push({ id: 'r' + i, eventId: 'e' + i, memberId: 'm1', name: '甲', status: 'confirmed', checkin: i === 0 ? 'present' : 'absent' });
+  care.registrations.push({ id: 's' + i, eventId: 'e' + i, memberId: 'm2', name: '乙', status: 'confirmed', checkin: 'present' });
+}
+let abs = C.absenceFollowups(care, 3);
+eq(abs.length, 1, 'absence followup one');
+eq(abs[0].streak, 3, 'absence streak 3');
+eq(abs[0].lastAttended, '2026-11-1', 'absence last attended');
+let bd = C.upcomingBirthdays(care, 7, '2026-12-19');
+eq(bd.length, 2, 'birthdays within 7d');
+eq(bd[0].name, '乙', 'birthday sorted soonest');
+let cr = C.addCareRecord(care, { memberId: 'm1', name: '甲', kind: 'visit', note: '探訪', by: '牧者' });
+ok(cr.ok && care.careRecords.length === 1, 'care record added');
+let pastor = C.makeUser('牧者', 'pastor', '1234');
+let secretary = C.makeUser('幹事', 'secretary', '1234');
+ok(C.userCan(pastor, 'care', 'view'), 'pastor can care');
+ok(!C.userCan(secretary, 'care', 'view'), 'secretary cannot care');
+ok(C.userCan(secretary, 'rooms', 'approve'), 'secretary can approve rooms');
+let carePopups = C.collectPopups(care, '2026-12-19');
+ok(carePopups.some(i => i.kind === 'absence-followup' && i.module === 'care'), 'absence popup care module');
+let filteredCare = C.filterPopups(carePopups, { user: secretary, settings: {}, seen: {}, snoozed: {}, dismissedToday: {}, today: '2026-12-19' });
+ok(!filteredCare.show.some(i => i.module === 'care'), 'care popup hidden from secretary');
+
+let priv = C.emptyState();
+priv.settings.retentionYears = { registrations: 1, careRecords: 1, loginAudit: 1 };
+priv.events.push({ id: 'old', title: '舊', date: '2024-01-01', time: '10:00' },
+  { id: 'new', title: '新', date: '2026-12-01', time: '10:00' });
+priv.registrations.push({ id: 'r1', eventId: 'old', memberId: 'm1', name: '甲', phone: '111', status: 'confirmed' },
+  { id: 'r2', eventId: 'new', memberId: 'm1', name: '甲', phone: '111', status: 'confirmed' });
+priv.careRecords.push({ id: 'c1', memberId: 'm1', name: '甲', date: '2024-06-01', note: '舊' });
+priv.loginAudit.push({ id: 'l1', at: '2024-06-01T00:00:00Z', name: 'A' });
+priv.members.push({ id: 'm1', code: 'GS-0001', name: '甲', phone: '111' });
+let pv = C.retentionPreview(priv, '2026-12-19');
+eq(pv.registrations, 1, 'retention preview regs');
+eq(pv.careRecords, 1, 'retention preview care');
+let anonRes = C.applyRetention(priv, 'anonymize', '管理員', '2026-12-19');
+ok(anonRes.ok && priv.registrations[0].name === '' && priv.registrations[1].name === '甲', 'anonymize old only');
+eq(priv.careRecords[0].note, '', 'anonymize care note');
+ok(priv.archiveLog.length === 1 && priv.deletionAudit.length === 1, 'retention logged');
+let archRes = C.applyRetention(priv, 'archive', '管理員', '2026-12-19');
+eq(priv.registrations.length, 1, 'archive removes old regs');
+eq(priv.careRecords.length, 0, 'archive removes old care');
+let mde = C.memberDataExport(priv, 'm1');
+ok(mde.ok && mde.member.name === '甲' && mde.counts.registrations === 1, 'member data export');
+eq(C.memberDataExport(priv, 'nope').ok, false, 'member export not found');
+let imp140 = C.validateImport(C.exportData(rs140));
+ok(imp140.ok && imp140.state.rooms.length === 1 && imp140.state.roomBookings.length === 2, 'rooms survive export/import');
+let impCare = C.validateImport(C.exportData(care));
+ok(impCare.ok && impCare.state.careRecords.length === 1, 'care survives export/import');
+let perf = C.emptyState();
+for (let i = 0; i < 3000; i++) perf.members.push({ id: 'm' + i, code: C.memberCode(i + 1), name: '會員' + i, group: 'G' + (i % 20) });
+let t0 = Date.now();
+let perfAbs = C.absenceFollowups(perf, 3);
+let perfBd = C.upcomingBirthdays(perf, 7, '2026-12-19');
+ok(Date.now() - t0 < 2000 && perfAbs.length === 0, 'perf 3000 members fast');
+
+
+}
 /* i18n completeness */
 let langs = I.langs;
 let baseKeys = Object.keys(I.L['zh-Hant']).sort();

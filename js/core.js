@@ -1,7 +1,7 @@
 /* 聚好管家 GatherSteward — core logic (pure, testable in Node & browser) */
 (function (global) {
   'use strict';
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
 
   function uid(prefix) {
     return (prefix || 'id') + '-' + Date.now().toString(36) + '-' +
@@ -80,6 +80,8 @@
       assets: [], assetLoans: [], assetMaintenance: [], assetKits: [],
       assetReservations: [], assetAudit: [], stocktakes: [],
       claims: [], users: [], loginAudit: [], backupHistory: [], feeCharges: [],
+      rooms: [], roomBookings: [], careRecords: [], deletionAudit: [],
+      archiveLog: [],
       settings: {
         mode: 'general', lang: 'zh-Hant', fontScale: 1,
         contrast: false, reducedMotion: false, hideAmounts: true,
@@ -89,7 +91,11 @@
         currentUserId: '', actorName: '', cloudAutoBackup: false,
         backupKeepN: 7, gentlePopups: true, focusMode: false,
         quietHours: { enabled: false, from: '10:00', to: '12:30', days: [0] },
-        orgType: 'church'
+        orgType: 'church',
+        updateCheck: true, skippedVersion: '', lastUpdateCheckAt: '',
+        roomApproval: false, birthdayReminders: true,
+        retentionYears: { registrations: 3, careRecords: 2, loginAudit: 1 },
+        tutorialDone: false, kioskIdleSec: 60
       },
       seq: { member: 0, receipt: 0, asset: 0, claim: 0 }
     };
@@ -295,7 +301,7 @@
   function validateImport(payload) {
     if (!payload || typeof payload !== 'object') return { ok: false, error: 'not-object' };
     var data = payload.data || payload;
-    var arrays = ['members', 'events', 'registrations', 'donations', 'shifts', 'announcements', 'swapRequests', 'assets', 'assetLoans', 'assetMaintenance', 'assetKits', 'assetReservations', 'assetAudit', 'stocktakes', 'claims', 'users', 'loginAudit', 'backupHistory', 'feeCharges'];
+    var arrays = ['members', 'events', 'registrations', 'donations', 'shifts', 'announcements', 'swapRequests', 'assets', 'assetLoans', 'assetMaintenance', 'assetKits', 'assetReservations', 'assetAudit', 'stocktakes', 'claims', 'users', 'loginAudit', 'backupHistory', 'feeCharges', 'rooms', 'roomBookings', 'careRecords', 'deletionAudit', 'archiveLog'];
     for (var i = 0; i < arrays.length; i++) {
       if (data[arrays[i]] != null && !Array.isArray(data[arrays[i]]))
         return { ok: false, error: 'bad-' + arrays[i] };
@@ -306,7 +312,7 @@
     arrays.forEach(function (k) { base[k] = data[k] || []; });
     if (data.org) base.org = { name: String(data.org.name || ''), currency: String(data.org.currency || 'HK$') };
     if (data.settings) {
-      ['mode', 'lang', 'fontScale', 'contrast', 'reducedMotion', 'hideAmounts', 'idleLockMin', 'lockSensitive', 'lastBackupAt', 'backupRemindDays', 'dualApprovalThreshold', 'budgets', 'claimCategories', 'actorName', 'backupKeepN', 'gentlePopups', 'focusMode', 'quietHours', 'orgType']
+      ['mode', 'lang', 'fontScale', 'contrast', 'reducedMotion', 'hideAmounts', 'idleLockMin', 'lockSensitive', 'lastBackupAt', 'backupRemindDays', 'dualApprovalThreshold', 'budgets', 'claimCategories', 'actorName', 'backupKeepN', 'gentlePopups', 'focusMode', 'quietHours', 'orgType', 'updateCheck', 'skippedVersion', 'roomApproval', 'birthdayReminders', 'retentionYears', 'tutorialDone', 'kioskIdleSec']
         .forEach(function (k) { if (data.settings[k] != null) base.settings[k] = data.settings[k]; });
       base.settings.pinHash = ''; /* PIN never imported */
     }
@@ -741,7 +747,7 @@
       never: !last, hasData: hasAnyData(state),
       overdue: hasAnyData(state) && (!last || days == null || days >= remind) };
   }
-  var COLLECTIONS = ['members','events','registrations','donations','shifts','announcements','swapRequests','assets','assetLoans','assetMaintenance','assetKits','assetReservations','assetAudit','stocktakes','claims','users','loginAudit','backupHistory','feeCharges'];
+  var COLLECTIONS = ['members','events','registrations','donations','shifts','announcements','swapRequests','assets','assetLoans','assetMaintenance','assetKits','assetReservations','assetAudit','stocktakes','claims','users','loginAudit','backupHistory','feeCharges','rooms','roomBookings','careRecords','deletionAudit','archiveLog'];
   function importDiff(current, incoming) {
     var diff = { collections: {}, totalAdded: 0, totalRemoved: 0, totalChanged: 0,
       orgChanged: ((current.org || {}).name || '') !== ((incoming.org || {}).name || '') };
@@ -1968,7 +1974,7 @@
      Honest boundary: local profiles on one device. Someone who can edit
      browser storage can bypass this; it is NOT a cloud account system. */
   var PERM_MODULES = ['events', 'checkin', 'members', 'donations', 'claims',
-    'assets', 'notices', 'reports', 'settings', 'backup'];
+    'assets', 'notices', 'reports', 'settings', 'backup', 'rooms', 'care'];
   var PERM_ACTIONS = ['view', 'edit', 'approve', 'export'];
   function permSet(spec) {
     /* spec: {module: 'veax' letters} v=view e=edit a=approve x=export */
@@ -1984,22 +1990,22 @@
     admin: { all: 'veax' },
     pastor: { events: 'veax', checkin: 've', members: 'vx', donations: 'v',
       claims: 'va', assets: 'vx', notices: 've', reports: 'vx',
-      settings: 'v', backup: 'vx' },
+      settings: 'v', backup: 'vx', rooms: 'vea', care: 've' },
     secretary: { events: 'veax', checkin: 've', members: 'vex', donations: 've',
       claims: 've', assets: 'vex', notices: 've', reports: 'vx',
-      settings: 've', backup: 'vex' },
+      settings: 've', backup: 'vex', rooms: 'vea', care: '' },
     finance: { events: 'v', checkin: 'v', members: 'v', donations: 'veax',
       claims: 'veax', assets: 'vx', notices: 'v', reports: 'vx',
-      settings: 'v', backup: 'vx' },
+      settings: 'v', backup: 'vx', rooms: 'v', care: '' },
     volunteerLead: { events: 've', checkin: 've', members: 'v', donations: '',
       claims: 've', assets: 've', notices: 've', reports: 'v',
-      settings: '', backup: '' },
+      settings: '', backup: '', rooms: 've', care: '' },
     reception: { events: 'v', checkin: 've', members: 'v', donations: '',
       claims: 've', assets: 've', notices: 'v', reports: '',
-      settings: '', backup: '' },
+      settings: '', backup: '', rooms: 'v', care: '' },
     readonly: { events: 'v', checkin: 'v', members: 'v', donations: '',
       claims: '', assets: 'v', notices: 'v', reports: 'v',
-      settings: '', backup: '' }
+      settings: '', backup: '', rooms: 'v', care: '' }
   };
   function rolePermissions(role) {
     var tpl = ROLE_TEMPLATES[role] || ROLE_TEMPLATES.readonly;
@@ -2153,6 +2159,20 @@
         module: 'checkin', severity: 'important', view: 'checkin',
         count: unverified, detail: ev.title });
     });
+    var pendRooms = (state.roomBookings || []).filter(function (b) {
+      return b.status === 'pending';
+    }).length;
+    if (pendRooms) items.push({ kind: 'room-pending', refId: String(pendRooms),
+      module: 'rooms', severity: 'normal', view: 'rooms', count: pendRooms });
+    if (!state.settings || state.settings.birthdayReminders !== false) {
+      var bdays = upcomingBirthdays(state, 7, today);
+      if (bdays.length) items.push({ kind: 'birthdays', refId: today,
+        module: 'care', severity: 'normal', view: 'care', count: bdays.length });
+    }
+    var absent = absenceFollowups(state, 3);
+    if (absent.length) items.push({ kind: 'absence-followup',
+      refId: String(absent.length), module: 'care', severity: 'normal',
+      view: 'care', count: absent.length });
     var lastBackup = (state.backupHistory || []).slice(-1)[0];
     if (lastBackup && !lastBackup.ok)
       items.push({ kind: 'cloud-backup-failed', refId: lastBackup.id,
@@ -2192,6 +2212,423 @@
       totalPaid: round2(rows.reduce(function (a, r) { return a + r.paid; }, 0)),
       totalOutstanding: round2(rows.reduce(function (a, r) { return a + r.outstanding; }, 0)),
       arrearsCount: rows.filter(function (r) { return r.outstanding > 0; }).length };
+  }
+
+
+  /* ================= v1.4.0 ================= */
+  /* ---- update check (version.json on public repo; no tracking) ---- */
+  function compareVersion(a, b) {
+    var pa = String(a || '0').replace(/^v/, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+    var pb = String(b || '0').replace(/^v/, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+    for (var i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+    }
+    return 0;
+  }
+  function shouldShowUpdate(current, remote, skipped) {
+    if (!remote || !remote.version) return false;
+    if (compareVersion(remote.version, current) <= 0) return false;
+    if (skipped && compareVersion(remote.version, skipped) <= 0) return false;
+    return true;
+  }
+  /* ---- rooms / venue calendar ---- */
+  function roomNameOf(state, booking) {
+    var r = (state.rooms || []).find(function (x) { return x.id === booking.roomId; });
+    return r ? r.name : (booking.roomName || '');
+  }
+  function roomConflicts(state, cand) {
+    /* cand {id?, roomId, roomName, date, time, endTime} vs bookings + events */
+    var out = [];
+    var name = String(cand.roomName || roomNameOf(state, cand) || '').trim();
+    (state.roomBookings || []).forEach(function (b) {
+      if (cand.id && b.id === cand.id) return;
+      if (b.status === 'rejected' || b.status === 'cancelled') return;
+      if (b.date !== cand.date) return;
+      var sameRoom = (cand.roomId && b.roomId === cand.roomId) ||
+        (name && String(roomNameOf(state, b)).trim() === name);
+      if (!sameRoom) return;
+      if (timeToMin(cand.time) < timeToMin(b.endTime || b.time) &&
+          timeToMin(b.time) < timeToMin(cand.endTime || cand.time))
+        out.push({ kind: 'booking', id: b.id, title: b.title, date: b.date,
+          time: b.time, endTime: b.endTime, status: b.status });
+    });
+    (state.events || []).forEach(function (e) {
+      if (e.date !== cand.date || !e.venue || !name) return;
+      if (String(e.venue).trim() !== name) return;
+      if (cand.eventId && e.id === cand.eventId) return;
+      if (timeToMin(cand.time) < timeToMin(e.endTime || e.time) &&
+          timeToMin(e.time) < timeToMin(cand.endTime || cand.time))
+        out.push({ kind: 'event', id: e.id, title: e.title, date: e.date,
+          time: e.time, endTime: e.endTime, status: 'event' });
+    });
+    return out;
+  }
+  function addRoomBooking(state, opts) {
+    opts = opts || {};
+    if (!opts.roomId && !opts.roomName) return { ok: false, error: 'room-required' };
+    if (!opts.date || !opts.time) return { ok: false, error: 'date-required' };
+    var cand = { roomId: opts.roomId || '', roomName: opts.roomName || '',
+      date: opts.date, time: opts.time, endTime: opts.endTime || opts.time,
+      eventId: opts.eventId || '' };
+    var conflicts = roomConflicts(state, cand);
+    if (conflicts.length && !opts.force)
+      return { ok: false, error: 'conflict', conflicts: conflicts };
+    var needApproval = !!(state.settings && state.settings.roomApproval) && !opts.approved;
+    var b = { id: uid('room'), roomId: cand.roomId,
+      roomName: cand.roomName || roomNameOf(state, cand),
+      title: opts.title || '', date: cand.date, time: cand.time,
+      endTime: cand.endTime, eventId: cand.eventId,
+      bookedBy: opts.bookedBy || '', note: opts.note || '',
+      status: needApproval ? 'pending' : 'confirmed',
+      createdAt: new Date().toISOString(), decidedBy: '', decidedAt: '' };
+    if (!state.roomBookings) state.roomBookings = [];
+    state.roomBookings.push(b);
+    return { ok: true, booking: b, conflicts: conflicts };
+  }
+  function respondRoomBooking(state, id, approve, actor) {
+    var b = (state.roomBookings || []).find(function (x) { return x.id === id; });
+    if (!b) return { ok: false, error: 'not-found' };
+    if (b.status !== 'pending') return { ok: false, error: 'bad-state' };
+    if (approve) {
+      var conflicts = roomConflicts(state, b).filter(function (c) {
+        return c.status === 'confirmed' || c.kind === 'event';
+      });
+      if (conflicts.length) return { ok: false, error: 'conflict', conflicts: conflicts };
+    }
+    b.status = approve ? 'confirmed' : 'rejected';
+    b.decidedBy = actor || ''; b.decidedAt = new Date().toISOString();
+    return { ok: true, booking: b };
+  }
+  function roomCalendarEntries(state, from, to) {
+    var out = [];
+    (state.roomBookings || []).forEach(function (b) {
+      if (b.date < from || b.date > to) return;
+      if (b.status === 'rejected' || b.status === 'cancelled') return;
+      out.push({ kind: 'booking', id: b.id, room: roomNameOf(state, b),
+        title: b.title, date: b.date, time: b.time, endTime: b.endTime,
+        status: b.status, bookedBy: b.bookedBy || '' });
+    });
+    (state.events || []).forEach(function (e) {
+      if (e.date < from || e.date > to || !e.venue) return;
+      out.push({ kind: 'event', id: e.id, room: e.venue, title: e.title,
+        date: e.date, time: e.time, endTime: e.endTime, status: 'event',
+        bookedBy: '' });
+    });
+    return out.sort(function (a, b) {
+      return (a.date + a.time + a.room) < (b.date + b.time + b.room) ? -1 : 1;
+    });
+  }
+  /* ---- finance: budget vs actual / month close / annual pack / arrears ---- */
+  function budgetVsActual(state, period) {
+    /* period 'YYYY-MM' or 'YYYY' */
+    period = period || todayStr().slice(0, 7);
+    var inPeriod = function (d) { return String(d || '').slice(0, period.length) === period; };
+    var income = 0, incomeByFund = {};
+    (state.donations || []).forEach(function (d) {
+      if (!inPeriod(d.date)) return;
+      income += num(d.amount);
+      incomeByFund[d.fund || '-'] = round2((incomeByFund[d.fund || '-'] || 0) + num(d.amount));
+    });
+    var claimExpense = 0, expenseByCategory = {};
+    (state.claims || []).forEach(function (c) {
+      if (!inPeriod(c.date) || c.status === 'rejected') return;
+      if (['paid', 'completed', 'approved'].indexOf(c.status) < 0) return;
+      claimExpense += num(c.amount);
+      expenseByCategory[c.category || 'other'] =
+        round2((expenseByCategory[c.category || 'other'] || 0) + num(c.amount));
+    });
+    var maintExpense = 0;
+    (state.assetMaintenance || []).forEach(function (m) {
+      if (!inPeriod(m.date)) return;
+      maintExpense += num(m.cost);
+    });
+    var budgets = (state.settings && state.settings.budgets) || {};
+    var budgetRows = Object.keys(budgets).sort().map(function (cat) {
+      var budget = num(budgets[cat]);
+      var actual = round2(expenseByCategory[cat] || 0);
+      return { category: cat, budget: round2(budget), actual: actual,
+        remaining: round2(budget - actual),
+        pct: budget > 0 ? Math.round(actual / budget * 100) : 0,
+        over: budget > 0 && actual > budget };
+    });
+    income = round2(income); claimExpense = round2(claimExpense);
+    maintExpense = round2(maintExpense);
+    return { period: period, income: income, incomeByFund: incomeByFund,
+      claimExpense: claimExpense, maintenanceExpense: maintExpense,
+      totalExpense: round2(claimExpense + maintExpense),
+      net: round2(income - claimExpense - maintExpense),
+      expenseByCategory: expenseByCategory, budgetRows: budgetRows };
+  }
+  function monthCloseChecklist(state, month) {
+    month = month || todayStr().slice(0, 7);
+    var donPending = (state.donations || []).filter(function (d) {
+      return String(d.date).slice(0, 7) === month && d.status !== 'verified';
+    }).length;
+    var claimsOpen = (state.claims || []).filter(function (c) {
+      return String(c.date).slice(0, 7) === month &&
+        ['submitted', 'leaderApproved', 'financeChecked', 'approved'].indexOf(c.status) >= 0;
+    }).length;
+    var fs = feeSummary(state, month);
+    var bk = backupStatus(state, todayStr());
+    var items = [
+      { key: 'donationsVerified', done: donPending === 0, count: donPending },
+      { key: 'claimsSettled', done: claimsOpen === 0, count: claimsOpen },
+      { key: 'feesCollected', done: fs.arrearsCount === 0, count: fs.arrearsCount },
+      { key: 'backupFresh', done: !bk.overdue, count: bk.days == null ? -1 : bk.days }
+    ];
+    return { month: month, items: items,
+      doneCount: items.filter(function (i) { return i.done; }).length,
+      total: items.length };
+  }
+  function arrearsFollowups(state, month) {
+    var fs = feeSummary(state, month);
+    return fs.rows.filter(function (r) { return r.outstanding > 0; })
+      .map(function (r) {
+        var m = (state.members || []).find(function (x) { return x.id === r.charge.memberId; });
+        return { memberId: r.charge.memberId || '', name: r.name,
+          phone: m ? (m.phone || '') : '', month: fs.month,
+          amount: r.amount, paid: r.paid, outstanding: r.outstanding,
+          dueDate: r.charge.dueDate || '', overdue: !!r.overdue };
+      }).sort(function (a, b) { return b.outstanding - a.outstanding; });
+  }
+  /* store-only ZIP writer (no compression) — annual pack, fully local */
+  var CRC_TABLE = null;
+  function crc32(bytes) {
+    if (!CRC_TABLE) {
+      CRC_TABLE = [];
+      for (var n = 0; n < 256; n++) {
+        var c = n;
+        for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        CRC_TABLE[n] = c >>> 0;
+      }
+    }
+    var crc = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++)
+      crc = CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+  function makeZip(files) {
+    /* files: [{name, content(string)}] -> Uint8Array (stored, UTF-8 names) */
+    var chunks = [], central = [], offset = 0;
+    function u16(v) { return [v & 255, (v >>> 8) & 255]; }
+    function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
+    (files || []).forEach(function (f) {
+      var nameBytes = utf8Bytes(f.name);
+      var data = utf8Bytes(String(f.content == null ? '' : f.content));
+      var crc = crc32(data);
+      var local = [].concat(u32(0x04034b50), u16(20), u16(0x0800), u16(0),
+        u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length),
+        u16(nameBytes.length), u16(0), nameBytes);
+      chunks.push(local, data);
+      central.push([].concat(u32(0x02014b50), u16(20), u16(20), u16(0x0800),
+        u16(0), u16(0), u16(0x21), u32(crc), u32(data.length),
+        u32(data.length), u16(nameBytes.length), u16(0), u16(0), u16(0),
+        u16(0), u32(0), u32(offset), nameBytes));
+      offset += local.length + data.length;
+    });
+    var centralSize = central.reduce(function (a, c) { return a + c.length; }, 0);
+    var end = [].concat(u32(0x06054b50), u16(0), u16(0),
+      u16((files || []).length), u16((files || []).length),
+      u32(centralSize), u32(offset), u16(0));
+    var total = offset + centralSize + end.length;
+    var out = new Uint8Array(total), pos = 0;
+    chunks.concat(central, [end]).forEach(function (part) {
+      out.set(part, pos); pos += part.length;
+    });
+    return out;
+  }
+  function annualPackFiles(state, year) {
+    year = String(year || todayStr().slice(0, 4));
+    var range = { from: year + '-01-01', to: year + '-12-31' };
+    var fin = budgetVsActual(state, year);
+    var don = donationSummary(state, { year: year });
+    var files = [];
+    var summary = [
+      'GatherSteward annual pack / 年度彙總包 ' + year,
+      'Org: ' + ((state.org && state.org.name) || ''),
+      'Generated: ' + todayStr() + ' (local only, no upload)',
+      'Income total: ' + fin.income,
+      'Claims expense (approved/paid): ' + fin.claimExpense,
+      'Asset maintenance expense: ' + fin.maintenanceExpense,
+      'Net: ' + fin.net,
+      'Donation records: ' + don.count + ' (verified ' + don.verifiedTotal +
+        ' / pending ' + don.pendingTotal + ')',
+      'Members: ' + (state.members || []).length,
+      'Events in year: ' + (state.events || []).filter(function (e) {
+        return String(e.date).slice(0, 4) === year; }).length,
+      'Assets: ' + (state.assets || []).length,
+      '',
+      'Note: records only, not accounting/audit. Care records are NOT included.'
+    ].join('\n');
+    files.push({ name: year + '-summary.txt', content: summary });
+    files.push({ name: year + '-income-by-fund.csv', content: '\uFEFF' + toCSV(
+      [['fund', 'amount']].concat(Object.keys(fin.incomeByFund).sort().map(function (k) {
+        return [k, fin.incomeByFund[k]]; }))) });
+    files.push({ name: year + '-expense-by-category.csv', content: '\uFEFF' + toCSV(
+      [['category', 'amount']].concat(Object.keys(fin.expenseByCategory).sort().map(function (k) {
+        return [k, fin.expenseByCategory[k]]; }))) });
+    files.push({ name: year + '-claims-accounting.csv', content: '\uFEFF' +
+      toCSV(claimsAccountingRows(state, range, {})) });
+    var rep = buildReport(state, 'summary', range, {});
+    files.push({ name: year + '-summary-report.csv', content: '\uFEFF' +
+      reportToCSV(rep, { title: 'Summary ' + year }) });
+    return files;
+  }
+  /* ---- care follow-up (strict permission module 'care') ---- */
+  function absenceFollowups(state, threshold) {
+    threshold = Math.max(2, threshold || 3);
+    var past = (state.events || []).filter(function (e) { return e.date <= todayStr(); })
+      .sort(function (a, b) { return (a.date + a.time) < (b.date + b.time) ? -1 : 1; });
+    var byMember = {};
+    past.forEach(function (ev) {
+      (state.registrations || []).forEach(function (r) {
+        if (r.eventId !== ev.id || r.status !== 'confirmed' || !r.memberId) return;
+        if (!byMember[r.memberId]) byMember[r.memberId] = [];
+        byMember[r.memberId].push({ event: ev, checkin: r.checkin || '' });
+      });
+    });
+    var out = [];
+    Object.keys(byMember).forEach(function (mid) {
+      var list = byMember[mid], streak = 0, lastAttended = '';
+      for (var i = list.length - 1; i >= 0; i--) {
+        var c = list[i].checkin;
+        if (c === 'present' || c === 'late' || c === 'early') {
+          lastAttended = list[i].event.date; break;
+        }
+        if (c === 'absent' || c === '') streak++;
+      }
+      if (streak >= threshold) {
+        var m = (state.members || []).find(function (x) { return x.id === mid; });
+        out.push({ memberId: mid, name: m ? m.name : mid,
+          group: m ? (m.group || '') : '', streak: streak,
+          lastAttended: lastAttended,
+          lastEvent: list[list.length - 1].event.title,
+          lastDate: list[list.length - 1].event.date });
+      }
+    });
+    return out.sort(function (a, b) { return b.streak - a.streak; });
+  }
+  function upcomingBirthdays(state, days, today) {
+    today = today || todayStr();
+    days = days == null ? 7 : days;
+    var out = [];
+    (state.members || []).forEach(function (m) {
+      var b = String(m.birthday || '');
+      var mmdd = b.length >= 10 ? b.slice(5, 10) : (b.length === 5 ? b : '');
+      if (!/^\d{2}-\d{2}$/.test(mmdd)) return;
+      for (var d = 0; d <= days; d++) {
+        if (addDays(today, d).slice(5) === mmdd) {
+          out.push({ memberId: m.id, name: m.name, birthday: mmdd,
+            date: addDays(today, d), inDays: d });
+          break;
+        }
+      }
+    });
+    return out.sort(function (a, b) { return a.inDays - b.inDays; });
+  }
+  function addCareRecord(state, opts) {
+    opts = opts || {};
+    if (!opts.memberId && !opts.name) return { ok: false, error: 'member-required' };
+    var rec = { id: uid('care'), memberId: opts.memberId || '',
+      name: opts.name || '', date: opts.date || todayStr(),
+      kind: opts.kind || 'visit', note: opts.note || '',
+      by: opts.by || '', nextFollowUp: opts.nextFollowUp || '',
+      createdAt: new Date().toISOString() };
+    if (!state.careRecords) state.careRecords = [];
+    state.careRecords.push(rec);
+    return { ok: true, record: rec };
+  }
+  /* ---- privacy: retention / anonymise / member data export / deletion audit ---- */
+  function logDeletion(state, actor, kind, id, label) {
+    if (!state.deletionAudit) state.deletionAudit = [];
+    state.deletionAudit.push({ id: uid('del'), at: new Date().toISOString(),
+      actor: actor || '', kind: kind || '', refId: id || '',
+      label: String(label || '').slice(0, 80) });
+    if (state.deletionAudit.length > 500)
+      state.deletionAudit = state.deletionAudit.slice(-500);
+  }
+  function retentionPreview(state, today) {
+    today = today || todayStr();
+    var years = (state.settings && state.settings.retentionYears) || {};
+    function cutoff(y) {
+      y = num(y); if (!y) return '';
+      return (parseInt(today.slice(0, 4), 10) - y) + today.slice(4);
+    }
+    var cReg = cutoff(years.registrations), cCare = cutoff(years.careRecords),
+      cLogin = cutoff(years.loginAudit);
+    var eventDate = {};
+    (state.events || []).forEach(function (e) { eventDate[e.id] = e.date; });
+    return {
+      cutoffs: { registrations: cReg, careRecords: cCare, loginAudit: cLogin },
+      registrations: cReg ? (state.registrations || []).filter(function (r) {
+        return (eventDate[r.eventId] || '') && eventDate[r.eventId] < cReg;
+      }).length : 0,
+      careRecords: cCare ? (state.careRecords || []).filter(function (r) {
+        return r.date && r.date < cCare; }).length : 0,
+      loginAudit: cLogin ? (state.loginAudit || []).filter(function (r) {
+        return String(r.at || '').slice(0, 10) < cLogin; }).length : 0
+    };
+  }
+  function applyRetention(state, mode, actor, today) {
+    /* mode 'archive' removes old rows (counts logged); 'anonymize' keeps
+       rows but strips names/notes. Always preview first in UI. */
+    today = today || todayStr();
+    var preview = retentionPreview(state, today);
+    var eventDate = {};
+    (state.events || []).forEach(function (e) { eventDate[e.id] = e.date; });
+    if (mode === 'anonymize') {
+      (state.registrations || []).forEach(function (r) {
+        if (preview.cutoffs.registrations &&
+            (eventDate[r.eventId] || '') < preview.cutoffs.registrations &&
+            eventDate[r.eventId]) {
+          r.name = ''; r.phone = ''; r.answers = ''; r.memberId = '';
+        }
+      });
+      (state.careRecords || []).forEach(function (r) {
+        if (preview.cutoffs.careRecords && r.date < preview.cutoffs.careRecords) {
+          r.name = ''; r.note = ''; r.memberId = '';
+        }
+      });
+    } else {
+      if (preview.cutoffs.registrations)
+        state.registrations = (state.registrations || []).filter(function (r) {
+          return !(eventDate[r.eventId] &&
+            eventDate[r.eventId] < preview.cutoffs.registrations);
+        });
+      if (preview.cutoffs.careRecords)
+        state.careRecords = (state.careRecords || []).filter(function (r) {
+          return !(r.date && r.date < preview.cutoffs.careRecords);
+        });
+      if (preview.cutoffs.loginAudit)
+        state.loginAudit = (state.loginAudit || []).filter(function (r) {
+          return String(r.at || '').slice(0, 10) >= preview.cutoffs.loginAudit;
+        });
+    }
+    if (!state.archiveLog) state.archiveLog = [];
+    state.archiveLog.push({ id: uid('arch'), at: new Date().toISOString(),
+      mode: mode, actor: actor || '', counts: {
+        registrations: preview.registrations,
+        careRecords: preview.careRecords, loginAudit: preview.loginAudit } });
+    logDeletion(state, actor, 'retention-' + mode, '',
+      preview.registrations + '/' + preview.careRecords + '/' + preview.loginAudit);
+    return { ok: true, preview: preview, mode: mode };
+  }
+  function memberDataExport(state, memberId) {
+    var m = (state.members || []).find(function (x) { return x.id === memberId; });
+    if (!m) return { ok: false, error: 'not-found' };
+    var regs = (state.registrations || []).filter(function (r) {
+      return r.memberId === memberId; });
+    var dons = (state.donations || []).filter(function (d) {
+      return d.memberId === memberId || (d.donor && d.donor === m.name); });
+    var care = (state.careRecords || []).filter(function (r) {
+      return r.memberId === memberId; });
+    return { ok: true, exportedAt: new Date().toISOString(),
+      note: 'Member data access export (PDPO direction; not legal advice). ' +
+        'Care records included — handle as sensitive.',
+      member: stripSecrets(JSON.parse(JSON.stringify(m))),
+      registrations: regs, donations: dons, careRecords: care,
+      counts: { registrations: regs.length, donations: dons.length,
+        careRecords: care.length } };
   }
 
   /* ---- AI helpers ---- */
@@ -2293,7 +2730,18 @@
     recordBackup: recordBackup,
     popupKey: popupKey, inQuietHours: inQuietHours,
     filterPopups: filterPopups, collectPopups: collectPopups,
-    ORG_TYPES: ORG_TYPES, venueConflicts: venueConflicts, feeSummary: feeSummary
+    ORG_TYPES: ORG_TYPES, venueConflicts: venueConflicts, feeSummary: feeSummary,
+    compareVersion: compareVersion, shouldShowUpdate: shouldShowUpdate,
+    roomConflicts: roomConflicts, addRoomBooking: addRoomBooking,
+    respondRoomBooking: respondRoomBooking,
+    roomCalendarEntries: roomCalendarEntries,
+    budgetVsActual: budgetVsActual, monthCloseChecklist: monthCloseChecklist,
+    arrearsFollowups: arrearsFollowups, crc32: crc32, makeZip: makeZip,
+    annualPackFiles: annualPackFiles,
+    absenceFollowups: absenceFollowups, upcomingBirthdays: upcomingBirthdays,
+    addCareRecord: addCareRecord, logDeletion: logDeletion,
+    retentionPreview: retentionPreview, applyRetention: applyRetention,
+    memberDataExport: memberDataExport
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.GSCore = api;

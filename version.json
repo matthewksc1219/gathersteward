@@ -1,0 +1,10 @@
+{
+  "app": "GatherSteward",
+  "version": "1.4.0",
+  "released": "2026-12-19",
+  "notes": {
+    "zh-Hant": "場地預訂日曆、自助點名亭、教學中心、財務加強（預算vs實際/月結/年報包）、關懷跟進、私隱保留工具、新版本提示",
+    "zh-Hans": "场地预订日历、自助点名亭、教学中心、财务加强（预算vs实际/月结/年报包）、关怀跟进、私隐保留工具、新版本提示",
+    "en": "Room booking calendar, self check-in kiosk, learning centre, finance plus (budget vs actual / month close / annual pack), care follow-up, privacy retention tools, update notices"
+  }
+}

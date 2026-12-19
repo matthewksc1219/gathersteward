@@ -181,3 +181,12 @@ body.contrast .popup-card{background:#000;color:#fff;border-color:#ff0}
 .bottom-nav-btn{display:flex;flex-direction:column;align-items:center;gap:.1rem}
 .bottom-nav-icon{font-size:1.25rem;line-height:1}
 .popup-title{font-weight:700;font-size:1.1rem}
+
+/* v1.4.0 kiosk / rooms / learn / a11y */
+.kiosk{max-width:860px;margin:0 auto;padding:1rem 0 2rem}
+.kiosk input{min-height:64px}
+details summary{min-height:44px;padding:.4rem 0}
+.btn-sm{min-height:44px}
+.item-meta{color:#46584f}
+body.contrast .item-meta{color:#222}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
