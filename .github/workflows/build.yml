@@ -1,0 +1,52 @@
+name: GatherSteward CI
+
+"on":
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Core + i18n tests
+        run: node tests/test_core.js
+
+  package:
+    name: Package Web zip
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist staging
+          for f in index.html manifest.webmanifest sw.js README.md README.zh-CN.md README.en.md CHANGELOG.md LICENSE; do
+            [ -e "$f" ] && cp "$f" staging/ || true
+          done
+          for d in css js assets docs; do
+            [ -d "$d" ] && cp -r "$d" staging/ || true
+          done
+          rm -rf staging/docs/screenshots
+          (cd staging && zip -r ../dist/GatherSteward-web.zip .)
+          cd dist && sha256sum *.zip > SHA256SUMS.txt && ls -la
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gathersteward-${{ github.ref_name }}
+          path: |
+            dist/GatherSteward-web.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
